@@ -1,0 +1,1866 @@
+"""Gradio drag-and-drop GUI for Project DIVA Mega Mix+ / Comfy Studio charting:
+- Mode 1 (Recommended): Audio -> Mapperatorinator V32 (osu!taiko / osu!standard) -> Auto-Aligned DIVA .dsc
+- Mode 2: Audio -> BS-Roformer -> SOME Singing-Oriented MIDI -> DIVA .dsc
+- Mode 3: Audio -> BS-Roformer vocal/instrumental separation & FFmpeg cleaning
+- Direct .osu / .osz (Taiko / Standard / Mania) -> DIVA .dsc conversion
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import socket
+import subprocess
+from pathlib import Path
+
+import gradio as gr
+
+import diva_mod_builder
+import extract_vocals
+import mapperatorinator_to_diva
+import osu_to_diva
+import vocal_to_diva
+
+ROOT_DIR = Path(__file__).resolve().parent
+AUDIO_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".wma", ".mp4", ".mkv", ".mov"}
+VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi"}
+CHART_EXTS = {".osu", ".osz"}
+DEFAULT_OUT_DIR = ROOT_DIR / "gui_output"
+def _detect_infer_python() -> Path:
+    env_p = os.environ.get("DIVA_INFER_PYTHON", "").strip()
+    if env_p and Path(env_p).is_file():
+        return Path(env_p)
+    # Check sibling conda env named 'mapperatorinator' if running inside another conda env
+    cur = Path(sys.executable)
+    for parent in (cur.parent.parent, Path.home() / "anaconda3" / "envs", Path.home() / "miniconda3" / "envs"):
+        cand = parent / "mapperatorinator" / ("python.exe" if os.name == "nt" else "bin/python")
+        if cand.is_file():
+            return cand
+    return cur
+
+
+MAPPERATORINATOR_PYTHON = _detect_infer_python()
+
+MOD_PACK_MODES = {
+    "独立单曲 Mod 文件夹（一首歌一个 Mod，最清爽）": "standalone",
+    "追加到自制曲合集 Mod（多首歌合并进同一个 Mod，自动追加 mod_pv_db）": "append_pack",
+}
+MOD_VIDEO_BITRATES = {
+    "10 Mbps 封顶（画质零损、体积均衡，推荐）": 10,
+    "6 Mbps 封顶（体积更小、加载更快）": 6,
+    "不封顶（原生码率，高动态 MV 体积可能偏大）": 0,
+}
+
+LYRIC_ALIGN_LANGS = {
+    "自动识别（推荐）": "auto",
+    "日语 (ja)": "ja",
+    "中文 (zh)": "zh",
+    "英语 (en)": "en",
+    "韩语 (ko)": "ko",
+}
+
+LYRIC_ALIGN_MODELS = {
+    "small（极速 ~5秒，推荐）": "small",
+    "medium（高精度，首次需下载 1.5GB）": "medium",
+}
+
+MODE_DIVA_SEGA = "DIVA-AI 专属二阶段制谱（双轨人声采音 + SEGA官方T0排键，最新默认推荐）"
+MODE_MAPPERATORINATOR = "Mapperatorinator V32 原版直出（备选）"
+MODE_SOME_MIDI = "BS-Roformer + SOME 歌声转MIDI直出（纯人声旋律路线）"
+MODE_SEPARATE_ONLY = "仅人声分离与伴奏提取（BS-Roformer + FFmpeg）"
+
+DIVA_RHYTHM_PROFILES = {
+    "全能高速版 v2_final（推荐，兼顾200BPM快歌与1/16连打）": ROOT_DIR / "diva_v32" / "checkpoints" / "rhythm_dual_v2_final" / "best_rhythm_v32",
+    "经典官方精修 v2_t0ft（适合中慢速传统SEGA曲风）": ROOT_DIR / "diva_v32" / "checkpoints" / "rhythm_dual_v2_t0ft" / "best_rhythm_v32",
+}
+DIVA_SLIDE_MODES = {
+    "经典无滑键（Extreme，最稳纯按键+多押+长条，推荐）": ("extreme", "off"),
+    "官方点缀滑键+链滑（EX-Extreme，含type=15/16链滑）": ("ex_extreme", "sega"),
+}
+DIVA_SENSITIVITY_MODES = {
+    "均衡（人声 2/5 票 + 纯伴奏 3/5 票，更干净）": (5, 2, 3),
+    "防漏音 / 高召回（全曲 2/7 票，补回边缘轻音，推荐修谱党）": (7, 2, 2),
+}
+DIVA_STEM_MODES = {
+    "自动（默认：原曲自动分人声；若下方拖入辅助轨则自动启用）": "auto",
+    "原曲 + 官方纯伴奏辅助（自动对齐抵消抠人声，推荐 V家 Off-Vocal）": "mix_plus_inst",
+    "原曲 + 手动人声 / 纯人声 + 纯伴奏双轨辅助（跳过分离，最高精度）": "custom_pair",
+    "单人声模式（只喂纯人声，纯跟人声采音）": "vocal_only",
+    "单无人声模式（只喂纯伴奏，纯采伴奏乐器）": "inst_only",
+}
+DIVA_LAYOUT_CKPT = ROOT_DIR / "diva_v32" / "checkpoints" / "layout_t0_v1" / "best_layout_t0.pt"
+
+MAPPER_MODE_CHOICES = {
+    "osu!taiko 太鼓模式（单轨咚咔，最贴合歌姬计划，推荐）": 1,
+    "osu!standard 戳泡泡模式（自带 2D 屏幕轨迹）": 0,
+    "osu!mania 4K 模式": 3,
+}
+
+
+def find_available_port(start_port: int = 7861, max_tries: int = 20) -> int:
+    for port in range(start_port, start_port + max_tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if sock.connect_ex(("127.0.0.1", port)) != 0:
+                return port
+    return start_port
+
+
+def open_folder(folder_path: str) -> str:
+    target = Path(folder_path.strip() or DEFAULT_OUT_DIR)
+    target.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        os.startfile(str(target))
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+    return f"已打开目录: {target}"
+
+
+def inspect_uploaded_files(files: list | None, audio_mode: str = MODE_DIVA_SEGA) -> str:
+    if not files:
+        return "等待拖入文件（支持 .mp3/.wav/.ogg/.flac/.mp4 音频 或 .osu/.osz 谱面，可同时拖入多个）"
+    lines = []
+    for f in files:
+        p = Path(f.name)
+        ext = p.suffix.lower()
+        if ext in AUDIO_EXTS:
+            if audio_mode == MODE_DIVA_SEGA:
+                tag = "音频 -> BS-Roformer 双轨采音 + SEGA官方T0排键 -> DIVA .dsc"
+            elif audio_mode == MODE_MAPPERATORINATOR:
+                tag = "音频 -> Mapperatorinator V32 出谱 + 自动校准偏移 -> DIVA .dsc"
+            elif audio_mode == MODE_SOME_MIDI:
+                tag = "音频 -> BS-Roformer 分离 + SOME 歌声转MIDI直出 DIVA .dsc"
+            else:
+                tag = "音频 -> BS-Roformer 人声/伴奏分离 + FFmpeg 清洗"
+        elif ext in CHART_EXTS:
+            tag = "谱面 -> 自动识别 Taiko/Std/Mania 并转换为 DIVA .dsc"
+        else:
+            tag = f"未识别后缀 ({ext})"
+        lines.append(f"- {p.name}  [{tag}]")
+    return "\n".join(lines)
+
+
+def run_diva_sega_pipeline(
+    audio_path: Path,
+    *,
+    out_dir: Path,
+    rhythm_ckpt: Path,
+    layout_ckpt: Path,
+    diff: str,
+    slide_mode: str,
+    ensemble: int,
+    min_votes: int,
+    inst_min_votes: int,
+    chord_bias: float,
+    slide_bias: float,
+    reuse_stage1: bool,
+    seed: int,
+    manual_bpm: float | None,
+    manual_offset: float | None,
+    flying_time_ms: int,
+    stem_mode: str = "auto",
+    custom_vocal_path: Path | None = None,
+    custom_inst_path: Path | None = None,
+) -> tuple[Path, Path, Path, dict]:
+    """Invoke diva_v32/infer_diva_full.py inside the mapperatorinator conda environment."""
+    if not MAPPERATORINATOR_PYTHON.is_file():
+        raise FileNotFoundError(f"未找到 mapperatorinator 环境 Python: {MAPPERATORINATOR_PYTHON}")
+    script = ROOT_DIR / "diva_v32" / "infer_diva_full.py"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        str(MAPPERATORINATOR_PYTHON),
+        "-u",
+        str(script),
+        str(audio_path),
+        "--rhythm-ckpt", str(rhythm_ckpt),
+        "--layout-ckpt", str(layout_ckpt),
+        "--stem-mode", str(stem_mode),
+        "--diff", diff,
+        "--slide-mode", slide_mode,
+        "--ensemble", str(int(ensemble)),
+        "--min-votes", str(int(min_votes)),
+        "--inst-min-votes", str(int(inst_min_votes)),
+        "--chord-bias", f"{float(chord_bias):.2f}",
+        "--slide-bias", f"{float(slide_bias):.2f}",
+        "--flying-time-ms", str(int(flying_time_ms)),
+        "--seed", str(int(seed)),
+        "--out-dir", str(out_dir),
+    ]
+    if custom_vocal_path is not None and custom_vocal_path.is_file():
+        cmd.extend(["--vocal-path", str(custom_vocal_path)])
+    if custom_inst_path is not None and custom_inst_path.is_file():
+        cmd.extend(["--inst-path", str(custom_inst_path)])
+    if manual_bpm is not None and manual_bpm > 0:
+        cmd.extend(["--bpm", f"{float(manual_bpm):.3f}"])
+    if manual_offset is not None and manual_offset > 0:
+        cmd.extend(["--offset", f"{float(manual_offset):.2f}"])
+
+    cached_hits = out_dir / "stage1_hits.json"
+    if reuse_stage1 and cached_hits.is_file():
+        cmd.extend(["--reuse-hits", str(cached_hits)])
+
+    env = os.environ.copy()
+    env["HF_HUB_DISABLE_XET"] = "1"
+    env["PYTHONUNBUFFERED"] = "1"
+    res = subprocess.run(cmd, cwd=str(ROOT_DIR), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+
+    # Always persist full per-song log + global timing history so slow runs can be diagnosed anytime!
+    log_path = out_dir / "pipeline.log"
+    stamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    header = f"\n===== [{stamp}] {audio_path.name} (exit={res.returncode}) =====\nCMD: {' '.join(cmd)}\n"
+    with log_path.open("a", encoding="utf-8") as lf:
+        lf.write(header + (res.stdout or "") + "\n")
+
+    if res.returncode != 0:
+        raise RuntimeError(f"DIVA-AI 制谱执行失败 (exit={res.returncode}，完整日志见 {log_path}):\n{res.stdout[-1200:]}")
+
+    short_stem = audio_path.stem[:36].strip() or "track"
+    dsc_path = out_dir / f"{short_stem}_sega_{diff}.dsc"
+    preview_path = out_dir / "timeline_preview.txt"
+    summary_path = out_dir / "chart_summary.json"
+    if not dsc_path.is_file():
+        dscs = sorted(out_dir.glob("*.dsc"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not dscs:
+            raise FileNotFoundError(f"未找到生成的 .dsc 文件:\n{res.stdout[-800:]}")
+        dsc_path = dscs[0]
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+    hist_log = DEFAULT_OUT_DIR / "history.log"
+    hist_log.parent.mkdir(parents=True, exist_ok=True)
+    with hist_log.open("a", encoding="utf-8") as hf:
+        hf.write(
+            f"[{stamp}] {audio_path.name} | diff={diff}/{slide_mode} | vote={min_votes}/{ensemble} | "
+            f"total={summary.get('total_time_s')}s (stage2={summary.get('stage2_time_s')}s) | "
+            f"bpm={summary.get('detected_bpm')} hits={summary.get('locked_beat_events')}\n"
+        )
+    return dsc_path, preview_path, summary_path, summary
+
+
+def _parse_optional_float(val: str | None) -> float | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    return float(s)
+
+
+def run_pipeline(
+    files: list | None,
+    audio_mode: str,
+    out_dir_str: str,
+    # DIVA-AI Stage-1 + Stage-2 SEGA T0 options
+    diva_rhythm_label: str,
+    diva_sensitivity_label: str,
+    diva_slide_label: str,
+    diva_chord_bias: float,
+    diva_slide_bias: float,
+    diva_reuse_stage1: bool,
+    diva_seed: int,
+    diva_stem_mode_label: str,
+    diva_custom_vocal_file,
+    diva_custom_inst_file,
+    # Mapperatorinator V32 options
+    mapper_gamemode_label: str,
+    mapper_difficulty: float,
+    mapper_super_timing: bool,
+    mapper_auto_align: bool,
+    mapper_year: int,
+    mapper_seed: int,
+    # Shared tempo & output options
+    manual_bpm_str: str,
+    manual_offset_str: str,
+    bpm_min: float,
+    bpm_max: float,
+    subdivision: int,
+    flying_time_ms: int,
+    center_only: bool,
+    export_json: bool,
+    # SOME & Separation options
+    sep_model: str,
+    gate_threshold: float,
+    enable_clean: bool,
+    include_interludes: bool,
+    melodic_layout: bool,
+    midi_quantize: bool,
+    midi_alternate: bool,
+    min_vocal_note_ms: int,
+    interlude_delta: float,
+    midi_min_hold: int,
+    # Direct .osu / .osz conversion options
+    diff_filter: str,
+    convert_all_diffs: bool,
+    osu_auto_align: bool,
+    osu_prune_ghosts: bool,
+    no_chords: bool,
+    alternate_streams: bool,
+    quantize: bool,
+    chord_window: int,
+    min_gap: int,
+    stream_threshold: int,
+    min_hold: int,
+):
+    custom_voc_p = Path(diva_custom_vocal_file.name) if (diva_custom_vocal_file is not None and getattr(diva_custom_vocal_file, "name", None)) else None
+    custom_inst_p = Path(diva_custom_inst_file.name) if (diva_custom_inst_file is not None and getattr(diva_custom_inst_file, "name", None)) else None
+    had_main_files = bool(files)
+
+    if not files:
+        # Allow running DIVA-AI directly when user only dropped stem files into the stem-assist panel!
+        if audio_mode == MODE_DIVA_SEGA and (custom_voc_p is not None or custom_inst_p is not None):
+            fallback_p = custom_voc_p or custom_inst_p
+            files = [type("_F", (), {"name": str(fallback_p)})()]
+        else:
+            return (
+                "请先拖入至少一个音频文件（.mp3/.wav/.ogg/.mp4）或谱面文件（.osu/.osz）。",
+                None,
+                "",
+                [],
+                "",
+                {},
+            )
+
+    out_root = Path(out_dir_str.strip() or DEFAULT_OUT_DIR).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    audio_files: list[Path] = []
+    chart_files: list[Path] = []
+    ignored_files: list[Path] = []
+
+    for f in files:
+        p = Path(f.name)
+        ext = p.suffix.lower()
+        if ext in AUDIO_EXTS:
+            audio_files.append(p)
+        elif ext in CHART_EXTS:
+            chart_files.append(p)
+        else:
+            ignored_files.append(p)
+
+    logs: list[str] = [f"输出根目录: {out_root}"]
+    if ignored_files:
+        logs.append("已忽略不支持的文件: " + ", ".join(p.name for p in ignored_files))
+
+    manual_bpm = _parse_optional_float(manual_bpm_str)
+    manual_offset = _parse_optional_float(manual_offset_str)
+    bpm_range = (float(bpm_min), float(bpm_max))
+
+    latest_vocals_path: str | None = None
+    latest_ref_audio: Path | None = None
+    latest_artifact_state: dict[str, object] = {}
+    vocals_paths: list[str] = []
+    chart_downloads: list[str] = []
+    audio_downloads: list[str] = []
+    preview_text = ""
+
+    # 1. Process dropped audio files
+    if audio_files:
+        for audio_path in audio_files:
+            short_stem = audio_path.stem[:36].strip() or "track"
+            latest_ref_audio = audio_path.resolve()
+
+            if audio_mode == MODE_DIVA_SEGA:
+                rhythm_ckpt = DIVA_RHYTHM_PROFILES.get(
+                    diva_rhythm_label,
+                    next(iter(DIVA_RHYTHM_PROFILES.values())),
+                )
+                diff_key, slide_mode_key = DIVA_SLIDE_MODES.get(diva_slide_label, ("extreme", "off"))
+                ens_n, min_v, inst_v = DIVA_SENSITIVITY_MODES.get(diva_sensitivity_label, (5, 2, 3))
+                stem_mode_key = DIVA_STEM_MODES.get(diva_stem_mode_label, "auto")
+                # Smart auto-routing when user left mode on "auto" but provided custom stem(s)
+                if stem_mode_key == "auto":
+                    if custom_voc_p is not None and custom_inst_p is not None:
+                        stem_mode_key = "custom_pair"
+                    elif custom_voc_p is not None:
+                        stem_mode_key = "custom_pair" if had_main_files else "vocal_only"
+                    elif custom_inst_p is not None:
+                        stem_mode_key = "mix_plus_inst" if had_main_files else "inst_only"
+                diva_out_dir = out_root / "diva_ai_sega" / short_stem
+                reuse_tag = "复用一阶段(约15s极速重排)" if (diva_reuse_stage1 and (diva_out_dir / "stage1_hits.json").is_file()) else f"完整一+二阶段(分轨={stem_mode_key},投票={min_v}/{ens_n})"
+                logs.append(
+                    f"\n[DIVA-AI 专属二阶段] 开始处理: {audio_path.name} "
+                    f"({reuse_tag}, 模式={diff_key}/{slide_mode_key}, chord_bias={diva_chord_bias:+.2f})"
+                )
+                dsc_path, preview_path, summary_path, summary = run_diva_sega_pipeline(
+                    audio_path,
+                    out_dir=diva_out_dir,
+                    rhythm_ckpt=rhythm_ckpt,
+                    layout_ckpt=DIVA_LAYOUT_CKPT,
+                    diff=diff_key,
+                    slide_mode=slide_mode_key,
+                    ensemble=ens_n,
+                    min_votes=min_v,
+                    inst_min_votes=inst_v,
+                    chord_bias=float(diva_chord_bias),
+                    slide_bias=float(diva_slide_bias),
+                    reuse_stage1=bool(diva_reuse_stage1),
+                    seed=int(diva_seed),
+                    manual_bpm=manual_bpm,
+                    manual_offset=manual_offset,
+                    flying_time_ms=int(flying_time_ms),
+                    stem_mode=stem_mode_key,
+                    custom_vocal_path=custom_voc_p,
+                    custom_inst_path=custom_inst_p,
+                )
+                chart_downloads.extend([str(dsc_path), str(preview_path)])
+                if export_json and summary_path.is_file():
+                    chart_downloads.append(str(summary_path))
+                cached_voc_off = diva_out_dir / f"{short_stem}_vocals_offvocal_16k.ogg"
+                cached_voc = cached_voc_off if cached_voc_off.is_file() else (diva_out_dir / f"{short_stem}_vocals_16k.ogg")
+                if cached_voc.is_file():
+                    latest_vocals_path = str(cached_voc)
+                    vocals_paths.append(str(cached_voc))
+                latest_artifact_state = {
+                    "song_name": audio_path.stem,
+                    "bpm": int(round(float(summary.get("detected_bpm", 0) or 0))),
+                    "source_path": str(audio_path.resolve()),
+                    "is_video": audio_path.suffix.lower() in VIDEO_EXTS,
+                    "diff": diff_key,
+                    "dsc_path": str(dsc_path.resolve()),
+                    "vocals_path": latest_vocals_path or "",
+                }
+                ov_info = summary.get("offvocal_info") or {}
+                ov_line = (
+                    f"    Off-Vocal 对齐抠人声: {ov_info.get('method')} | 时差={ov_info.get('lag_ms')}ms | "
+                    f"相关度={ov_info.get('corr')} | 伴奏抵消={ov_info.get('cancel_p80_db')} dB\n"
+                    if ov_info
+                    else ""
+                )
+                logs.append(
+                    f"  - DIVA-AI 成谱完成 ({summary.get('total_time_s', 0)}s)! "
+                    f"BPM={summary.get('detected_bpm')} (一致度={summary.get('phase_coherence')}) | "
+                    f"拍点={summary.get('locked_beat_events')} -> 导出音符={summary.get('exported_dsc_targets')}\n"
+                    f"{ov_line}"
+                    f"    结构: 双押={summary.get('double_chords')} | 三押={summary.get('triple_chords')} | 四押={summary.get('quad_chords')} "
+                    f"(多押占比 {summary.get('chord_ratio_pct')}%) | 长条={summary.get('holds')} | 滑键={summary.get('slides')} | 链滑={summary.get('chain_slides')}\n"
+                    f"    DSC: {dsc_path}"
+                )
+                if not preview_text and preview_path.is_file():
+                    all_lines = preview_path.read_text(encoding="utf-8").splitlines()
+                    preview_text = "\n".join(all_lines[:55])
+                    if len(all_lines) > 55:
+                        preview_text += f"\n... (共 {len(all_lines)} 行，完整内容请下载或打开 timeline_preview.txt)"
+            elif audio_mode == MODE_MAPPERATORINATOR:
+                gm_id = MAPPER_MODE_CHOICES.get(mapper_gamemode_label, 1)
+                v32_out_dir = out_root / "mapperatorinator_v32" / short_stem
+                logs.append(
+                    f"\n[Mapperatorinator V32] 开始处理: {audio_path.name} "
+                    f"(gamemode={gm_id}, diff={mapper_difficulty}, super_timing={mapper_super_timing}, auto_align={mapper_auto_align})"
+                )
+                osu_path, dsc_path, preview_path, json_path, summary = (
+                    mapperatorinator_to_diva.generate_diva_with_mapperatorinator(
+                        audio_path,
+                        out_dir=v32_out_dir,
+                        stem_name=short_stem,
+                        gamemode=gm_id,
+                        difficulty=float(mapper_difficulty),
+                        year=int(mapper_year),
+                        super_timing=bool(mapper_super_timing),
+                        seed=int(mapper_seed),
+                        manual_bpm=manual_bpm,
+                        manual_offset=manual_offset,
+                        bpm_range=bpm_range,
+                        subdivision=int(subdivision),
+                        auto_align=bool(mapper_auto_align),
+                        prune_ghosts=False,
+                        alternate_streams=True,
+                        quantize=False,
+                        min_hold_ms=int(min_hold),
+                        flying_time_ms=int(flying_time_ms),
+                        center_only=bool(center_only),
+                        export_json=bool(export_json),
+                    )
+                )
+                chart_downloads.extend([str(dsc_path), str(preview_path), str(osu_path)])
+                if json_path is not None:
+                    chart_downloads.append(str(json_path))
+                logs.append(
+                    f"  - V32 ({summary['mode']}) 生成完成! 锁定BPM={summary['bpm']} | "
+                    f"自动偏移补偿={summary['global_shift_ms']:+.1f}ms | BAR_TIME_SET({int(round(summary['bpm']))}, 3) | "
+                    f"总音符={summary['exported_notes']}\n"
+                    f"    DSC: {dsc_path}\n"
+                    f"    OSU: {osu_path}"
+                )
+                if not preview_text:
+                    all_lines = preview_path.read_text(encoding="utf-8").splitlines()
+                    preview_text = "\n".join(all_lines[:55])
+                    if len(all_lines) > 55:
+                        preview_text += f"\n... (共 {len(all_lines)} 行，完整内容请下载或打开 timeline_preview.txt)"
+            else:
+                sep_dir = out_root / "separated"
+                sep_dir.mkdir(parents=True, exist_ok=True)
+                logs.append(
+                    f"\n[人声+伴奏分离] 开始处理: {audio_path.name} "
+                    f"(模型={sep_model}, gate={gate_threshold:.2f}, clean={enable_clean})"
+                )
+                raw_wav, clean_wav, inst_wav = extract_vocals.extract_vocals(
+                    audio_path,
+                    out_dir=sep_dir,
+                    model=sep_model,
+                    gate_threshold=float(gate_threshold),
+                    skip_clean=not bool(enable_clean),
+                )
+                clean_str = str(clean_wav.resolve())
+                raw_str = str(raw_wav.resolve())
+                inst_str = str(inst_wav.resolve())
+                latest_vocals_path = clean_str
+                latest_ref_audio = inst_wav.resolve()
+                vocals_paths.append(clean_str)
+                audio_downloads.extend([clean_str, inst_str])
+                if raw_str != clean_str:
+                    audio_downloads.append(raw_str)
+                logs.append(f"[原始人声] {raw_str}")
+                if raw_str != clean_str:
+                    logs.append(f"[清洗人声] {clean_str}")
+                logs.append(f"[伴奏轨]   {inst_str}")
+
+                if audio_mode == MODE_SOME_MIDI:
+                    midi_out_dir = out_root / "diva_some" / short_stem
+                    logs.append(
+                        f"[SOME 歌声转MIDI] 启动 SOME 推理与 1/16 拍线锁定 "
+                        f"(间奏补齐={include_interludes}, 音高排布={melodic_layout}, 吸附={midi_quantize})..."
+                    )
+                    dsc_path, preview_path, json_path, summary = vocal_to_diva.generate_diva_from_stems(
+                        raw_wav,
+                        inst_wav,
+                        out_dir=midi_out_dir,
+                        stem_name=short_stem,
+                        engine="some",
+                        manual_bpm=manual_bpm,
+                        global_shift_ms=manual_offset or 0.0,
+                        bpm_range=bpm_range,
+                        subdivision=int(subdivision),
+                        quantize=bool(midi_quantize),
+                        alternate_streams=bool(midi_alternate),
+                        min_hold_ms=int(midi_min_hold),
+                        flying_time_ms=int(flying_time_ms),
+                        min_vocal_note_ms=int(min_vocal_note_ms),
+                        interlude_delta=float(interlude_delta),
+                        include_interludes=bool(include_interludes),
+                        melodic_layout=bool(melodic_layout),
+                        export_json=bool(export_json),
+                    )
+                    chart_downloads.extend([str(dsc_path), str(preview_path)])
+                    if json_path is not None:
+                        chart_downloads.append(str(json_path))
+                    st = summary["stats"]
+                    logs.append(
+                        f"  - SOME 直出完成! 锁定BPM={summary['bpm']:.1f} | "
+                        f"输出音符={summary['exported_notes']} (人声={st['vocal_notes']}, 间奏={st['inst_notes']}, 长条={st['holds_kept']})\n"
+                        f"    DSC: {dsc_path}"
+                    )
+                    if not preview_text:
+                        all_lines = preview_path.read_text(encoding="utf-8").splitlines()
+                        preview_text = "\n".join(all_lines[:55])
+                        if len(all_lines) > 55:
+                            preview_text += f"\n... (共 {len(all_lines)} 行，完整内容请下载或打开 timeline_preview.txt)"
+
+    # 2. Direct .osu / .osz conversion
+    if chart_files:
+        chart_out_root = out_root / "charts"
+        chart_out_root.mkdir(parents=True, exist_ok=True)
+        opt_params = {
+            "no_chords": bool(no_chords),
+            "chord_window": int(chord_window),
+            "subdivision": int(subdivision),
+            "alternate_streams": bool(alternate_streams),
+            "quantize": bool(quantize),
+            "min_hold": int(min_hold),
+        }
+
+        for chart_path in chart_files:
+            short_stem = chart_path.stem[:36].strip() or "chart"
+            sub_out = chart_out_root / short_stem
+            sub_out.mkdir(parents=True, exist_ok=True)
+            osu_paths = osu_to_diva.resolve_osu_inputs(
+                chart_path,
+                sub_out,
+                diff_filter.strip() or None,
+                bool(convert_all_diffs),
+            )
+            logs.append(f"\n[谱面转换] {chart_path.name} -> 匹配 {len(osu_paths)} 个难度")
+
+            for osu_path in osu_paths:
+                beatmap = osu_to_diva.parse_osu_file(osu_path)
+                beat_audio = latest_ref_audio or osu_to_diva.discover_beat_audio(osu_path, sub_out, chart_path)
+                ref_onsets_ms = (
+                    osu_to_diva.collect_reference_onsets_ms(beat_audio)
+                    if beat_audio is not None and beat_audio.is_file()
+                    else None
+                )
+                if manual_offset is not None:
+                    global_shift = manual_offset
+                elif osu_auto_align and ref_onsets_ms is not None and len(ref_onsets_ms) > 0:
+                    global_shift = float(osu_to_diva.estimate_auto_align_shift_ms(beatmap.notes, ref_onsets_ms))
+                else:
+                    global_shift = 0.0
+
+                beatmap, tempo_analysis = osu_to_diva.resolve_tempo_and_offset(
+                    beatmap,
+                    audio_path=beat_audio,
+                    manual_bpm=manual_bpm,
+                    global_shift_ms=global_shift,
+                    bpm_range=bpm_range,
+                    ref_onsets_ms=ref_onsets_ms,
+                    prefer_osu_bpm=(beatmap.mode in (0, 1)),
+                )
+                diva_notes, eff_flying, stats = osu_to_diva.convert_notes(
+                    beatmap,
+                    no_chords=bool(no_chords),
+                    chord_window_ms=int(chord_window),
+                    subdivision=int(subdivision),
+                    min_gap_ms=float(min_gap) if int(min_gap) > 0 else None,
+                    stream_threshold_ms=float(stream_threshold) if int(stream_threshold) > 0 else None,
+                    alternate_streams=bool(alternate_streams),
+                    quantize=bool(quantize),
+                    quantize_tol_ms=osu_to_diva.DEFAULT_QUANTIZE_TOL_MS,
+                    global_shift_ms=global_shift,
+                    min_hold_ms=int(min_hold),
+                    flying_time_ms=int(flying_time_ms),
+                    center_only=bool(center_only),
+                    pos_x=osu_to_diva.DEFAULT_CENTER_X,
+                    pos_y=osu_to_diva.DEFAULT_CENTER_Y,
+                    angle=osu_to_diva.DEFAULT_ANGLE,
+                    distance=osu_to_diva.DEFAULT_DISTANCE,
+                    amplitude=osu_to_diva.DEFAULT_AMPLITUDE,
+                    frequency=osu_to_diva.DEFAULT_FREQUENCY,
+                    ref_onsets_ms=ref_onsets_ms,
+                    prune_ghosts=bool(osu_prune_ghosts),
+                )
+
+                dsc_path = sub_out / f"{osu_path.stem}.dsc"
+                preview_name = (
+                    "timeline_preview.txt"
+                    if len(osu_paths) == 1
+                    else f"{osu_path.stem}_timeline_preview.txt"
+                )
+                preview_path = sub_out / preview_name
+
+                osu_to_diva.write_dsc(diva_notes, beatmap, eff_flying, dsc_path)
+                osu_to_diva.write_timeline_preview(
+                    diva_notes,
+                    beatmap,
+                    eff_flying,
+                    stats,
+                    opt_params,
+                    preview_path,
+                    tempo_analysis=tempo_analysis,
+                )
+
+                chart_downloads.extend([str(dsc_path), str(preview_path)])
+                if export_json:
+                    json_path = sub_out / f"{osu_path.stem}.json"
+                    osu_to_diva.write_json_summary(diva_notes, beatmap, eff_flying, json_path)
+                    chart_downloads.append(str(json_path))
+
+                logs.append(
+                    f"  - {osu_path.name} (mode={beatmap.mode})\n"
+                    f"    节拍: 锁定BPM={tempo_analysis.final_bpm} | 全局偏移={tempo_analysis.global_shift_ms:+.1f}ms\n"
+                    f"    输出音符={len(diva_notes)} (过滤多押={stats['dropped_chord_notes']}, 空拍={stats.get('dropped_ghost_notes', 0)}, 连打={stats['stream_merged_notes']})\n"
+                    f"    DSC: {dsc_path}"
+                )
+
+                if not preview_text:
+                    all_lines = preview_path.read_text(encoding="utf-8").splitlines()
+                    preview_text = "\n".join(all_lines[:55])
+                    if len(all_lines) > 55:
+                        preview_text += f"\n... (共 {len(all_lines)} 行，完整内容请下载或打开 timeline_preview.txt)"
+
+    download_files = chart_downloads + audio_downloads
+    return (
+        "\n".join(logs),
+        latest_vocals_path,
+        "\n".join(vocals_paths),
+        download_files,
+        preview_text,
+        latest_artifact_state,
+    )
+
+
+def scan_mods_pv_id_ui(mods_dir_str: str, pack_mode_label: str, pack_folder_name: str) -> str:
+    mods_dir = Path(mods_dir_str.strip() or str(diva_mod_builder.DEFAULT_MODS_DIR))
+    extra_db = None
+    if MOD_PACK_MODES.get(pack_mode_label) == "append_pack" and pack_folder_name.strip():
+        extra_db = mods_dir / diva_mod_builder._sanitize_folder_name(pack_folder_name) / "rom" / "mod_pv_db.txt"
+    free_id, occupied = diva_mod_builder.allocate_free_pv_id(mods_dir, extra_db_path=extra_db, preferred_start=11001)
+    if not mods_dir.is_dir():
+        return f"未找到目录 {mods_dir}（将使用默认起始 ID: pv_{free_id}）"
+    return f"扫描完成：共扫描 {mods_dir.name} 下全部 Mod，已占用 {len(occupied)} 个 PV ID，推荐下一个 100% 无冲突 ID：pv_{free_id}"
+
+
+def load_latest_to_mod_tab(state: dict | None):
+    if not state or not state.get("dsc_path"):
+        return (
+            gr.update(),
+            gr.update(),
+            gr.update(),
+            gr.update(),
+            gr.update(),
+            gr.update(),
+            "当前还没有刚生成的 AI 谱面，请先在「AI 自动制谱」跑一首歌，或直接拖入本地文件。",
+        )
+    src = str(state.get("source_path", ""))
+    is_vid = bool(state.get("is_video", False))
+    dsc = str(state.get("dsc_path", ""))
+    diff = str(state.get("diff", "extreme"))
+    title = str(state.get("song_name", ""))
+    bpm_val = str(state.get("bpm", "")) if state.get("bpm") else ""
+    return (
+        src if is_vid else "",
+        "" if is_vid else src,
+        dsc if diff != "ex_extreme" else "",
+        dsc if diff == "ex_extreme" else "",
+        title,
+        bpm_val,
+        f"已自动载入刚生成的素材：{title} ({diff})，如还有 MV 视频或修好的 .dsc 可直接拖入覆盖。",
+    )
+
+
+def _read_text_auto_encoding(path: Path) -> str:
+    raw = path.read_bytes()
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "shift_jis", "utf-16"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="ignore")
+
+
+def _has_lyric_timestamps(text: str) -> bool:
+    import re
+    if not text:
+        return False
+    if re.search(r"\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]", text):
+        return True
+    if re.search(r"\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->", text):
+        return True
+    return False
+
+
+def _run_align_lyrics_subprocess(
+    audio_path: Path,
+    raw_lyrics: str,
+    *,
+    vocal_path: Path | None = None,
+    lang_label: str = "自动识别（推荐）",
+    model_label: str = "small（极速 ~5秒，推荐）",
+    offset_ms: float = 0.0,
+) -> tuple[str, Path, str]:
+    """Invoke diva_v32/align_lyrics.py in mapperatorinator env and return (lrc_text, lrc_path, stdout)."""
+    if not MAPPERATORINATOR_PYTHON.is_file():
+        raise FileNotFoundError(f"未找到 mapperatorinator 环境 Python: {MAPPERATORINATOR_PYTHON}")
+    script = ROOT_DIR / "diva_v32" / "align_lyrics.py"
+    lyrics_dir = DEFAULT_OUT_DIR / "lyrics"
+    lyrics_dir.mkdir(parents=True, exist_ok=True)
+    safe_stem = "".join(ch if (ch.isalnum() or ch in ("_", "-", " ")) else "_" for ch in audio_path.stem)[:40].strip() or "song"
+    in_txt = lyrics_dir / f"{safe_stem}_plain.txt"
+    out_lrc = lyrics_dir / f"{safe_stem}_aligned.lrc"
+    in_txt.write_text(raw_lyrics, encoding="utf-8")
+
+    lang_key = LYRIC_ALIGN_LANGS.get(lang_label, "auto")
+    model_key = LYRIC_ALIGN_MODELS.get(model_label, "small")
+
+    cmd = [
+        str(MAPPERATORINATOR_PYTHON),
+        "-u",
+        str(script),
+        str(audio_path),
+        "--lyrics-file", str(in_txt),
+        "--out-lrc", str(out_lrc),
+        "--language", lang_key,
+        "--model", model_key,
+        "--offset-ms", f"{float(offset_ms):.1f}",
+    ]
+    if vocal_path is not None and vocal_path.is_file():
+        cmd.extend(["--vocal-path", str(vocal_path)])
+
+    env = os.environ.copy()
+    env["HF_HUB_DISABLE_XET"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    res = subprocess.run(cmd, cwd=str(ROOT_DIR), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    if res.returncode != 0 or not out_lrc.is_file():
+        raise RuntimeError(f"AI 歌词打轴失败 (exit={res.returncode}):\n{res.stdout[-1200:]}")
+    return out_lrc.read_text(encoding="utf-8"), out_lrc, res.stdout
+
+
+def _find_cached_vocal_for_source(source_path: Path, state: dict | None) -> Path | None:
+    if isinstance(state, dict):
+        vp = state.get("vocals_path") or ""
+        sp = state.get("source_path") or ""
+        if vp and Path(vp).is_file():
+            if not sp or Path(sp).name == source_path.name:
+                return Path(vp)
+    short_stem = source_path.stem[:36].strip()
+    if short_stem:
+        cand_dir = DEFAULT_OUT_DIR / "diva_ai_sega" / short_stem
+        if cand_dir.is_dir():
+            for pat in ("*_vocals_offvocal_16k.ogg", "*_vocals_16k.ogg"):
+                hits = list(cand_dir.glob(pat))
+                if hits:
+                    return hits[0]
+    return None
+
+
+def align_lyrics_ui(
+    video_file,
+    audio_file,
+    video_path_txt: str,
+    audio_path_txt: str,
+    lyrics_file,
+    lyrics_text: str,
+    lyrics_offset_str: str,
+    align_lang_label: str,
+    align_model_label: str,
+    latest_state: dict | None,
+):
+    def _pick(file_obj, path_txt: str = "") -> Path | None:
+        if file_obj is not None and getattr(file_obj, "name", None):
+            p = Path(file_obj.name)
+            if p.is_file():
+                return p
+        s = (path_txt or "").strip().strip('"')
+        if s:
+            p = Path(s)
+            if p.is_file():
+                return p
+        return None
+
+    a_src = _pick(audio_file, audio_path_txt) or _pick(video_file, video_path_txt)
+    if a_src is None:
+        return lyrics_text or "", "请先在上方拖入 MV 视频或音频文件（或点「载入刚才 AI 生成的最新谱面与素材」），再执行 AI 自动打轴。"
+
+    lyr_p = _pick(lyrics_file)
+    raw_lyr = _read_text_auto_encoding(lyr_p) if lyr_p is not None else (lyrics_text or "")
+    if not raw_lyr.strip():
+        return lyrics_text or "", "请先上传纯文本 .txt 歌词文件，或在歌词框中粘贴纯文本歌词后再点击 AI 自动打轴。"
+
+    off_ms = float(lyrics_offset_str.strip()) if (lyrics_offset_str and lyrics_offset_str.strip()) else 0.0
+    cached_voc = _find_cached_vocal_for_source(a_src, latest_state)
+    try:
+        lrc_txt, lrc_path, out_log = _run_align_lyrics_subprocess(
+            a_src,
+            raw_lyr,
+            vocal_path=cached_voc,
+            lang_label=align_lang_label,
+            model_label=align_model_label,
+            offset_ms=off_ms,
+        )
+        n_lines = sum(1 for ln in lrc_txt.splitlines() if ln.strip() and not ln.strip().endswith("]"))
+        voc_note = f"（已直接复用缓存纯人声：{cached_voc.name}）" if cached_voc else "（已自动通过 BS-Roformer 提取人声并缓存）"
+        msg = (
+            f"=== AI 歌词自动打轴完成！共对齐 {n_lines} 句歌词 ===\n"
+            f"音频来源 : {a_src.name} {voc_note}\n"
+            f"LRC 保存 : {lrc_path}\n"
+            f"提示：带时间戳的 LRC 已自动填入左侧歌词文本框，可直接预览/微调后点「一键合成 Mod」（打包时会自动优先使用已打轴的 LRC）。"
+        )
+        return lrc_txt, msg
+    except Exception as exc:
+        return lyrics_text or "", f"AI 歌词打轴失败：{exc}"
+
+
+def run_mod_packager_ui(
+    video_file,
+    audio_file,
+    cover_file,
+    ext_dsc_file,
+    exex_dsc_file,
+    lyrics_file,
+    lyrics_text: str,
+    lyrics_offset_str: str,
+    auto_align_plain: bool,
+    align_lang_label: str,
+    align_model_label: str,
+    latest_state: dict | None,
+    video_path_txt: str,
+    audio_path_txt: str,
+    ext_dsc_txt: str,
+    exex_dsc_txt: str,
+    song_name: str,
+    song_name_en: str,
+    author: str,
+    bpm_str: str,
+    ext_level: str,
+    exex_level: str,
+    pack_mode_label: str,
+    pack_folder_name: str,
+    mods_dir_str: str,
+    export_to_game_mods: bool,
+    manual_pv_id_str: str,
+    generate_cover: bool,
+    cover_time_str: str,
+    video_res_label: str,
+    video_bitrate_label: str,
+    video_crf: int,
+):
+    def _pick(file_obj, path_txt: str = "") -> Path | None:
+        if file_obj is not None and getattr(file_obj, "name", None):
+            p = Path(file_obj.name)
+            if p.is_file():
+                return p
+        s = (path_txt or "").strip().strip('"')
+        if s:
+            p = Path(s)
+            if p.is_file():
+                return p
+        return None
+
+    v_path = _pick(video_file, video_path_txt)
+    a_path = _pick(audio_file, audio_path_txt)
+    cov_path = _pick(cover_file)
+    ext_p = _pick(ext_dsc_file, ext_dsc_txt)
+    exex_p = _pick(exex_dsc_file, exex_dsc_txt)
+    lyr_path = _pick(lyrics_file)
+
+    lyr_offset = float(lyrics_offset_str.strip()) if (lyrics_offset_str and lyrics_offset_str.strip()) else 0.0
+    pasted_lyr = lyrics_text or ""
+    file_lyr = _read_text_auto_encoding(lyr_path) if lyr_path is not None else ""
+    # Prefer already-timestamped pasted LRC (e.g. from AI Align button) over a plain-text uploaded file
+    if _has_lyric_timestamps(pasted_lyr):
+        eff_lyrics = pasted_lyr
+    elif file_lyr.strip():
+        eff_lyrics = file_lyr
+    else:
+        eff_lyrics = pasted_lyr
+
+    auto_aligned_lrc_path: Path | None = None
+    if eff_lyrics.strip() and not _has_lyric_timestamps(eff_lyrics):
+        if auto_align_plain:
+            a_src = a_path or v_path
+            if a_src is not None:
+                cached_voc = _find_cached_vocal_for_source(a_src, latest_state)
+                eff_lyrics, auto_aligned_lrc_path, _ = _run_align_lyrics_subprocess(
+                    a_src,
+                    eff_lyrics,
+                    vocal_path=cached_voc,
+                    lang_label=align_lang_label,
+                    model_label=align_model_label,
+                    offset_ms=0.0,
+                )
+        else:
+            eff_lyrics = ""
+
+    if ext_p is None and exex_p is None:
+        return "请先拖入（或载入）至少一个 .dsc 谱面文件（Extreme 或 EX-Extreme）。", "", None
+    if v_path is None and a_path is None:
+        return "请先拖入（或载入）MV 视频文件或音乐文件。", "", None
+
+    eff_title = (song_name or "").strip()
+    if not eff_title:
+        ref = v_path or a_path or ext_p or exex_p
+        eff_title = ref.stem if ref else "DIVA_AI_Song"
+
+    scan_dir = Path(mods_dir_str.strip() or str(diva_mod_builder.DEFAULT_MODS_DIR))
+    target_dir = scan_dir if export_to_game_mods else (DEFAULT_OUT_DIR / "mods_out")
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    bpm_val = int(round(float(bpm_str.strip()))) if (bpm_str and bpm_str.strip()) else 0
+    manual_id = int(manual_pv_id_str.strip()) if (manual_pv_id_str and manual_pv_id_str.strip().isdigit()) else None
+    cov_time = float(cover_time_str.strip()) if (cover_time_str and cover_time_str.strip()) else -1.0
+    max_h = 720 if "720" in str(video_res_label) else 1080
+    maxrate_mbps = MOD_VIDEO_BITRATES.get(video_bitrate_label, 10)
+    pack_mode = MOD_PACK_MODES.get(pack_mode_label, "standalone")
+
+    try:
+        res = diva_mod_builder.build_megamix_mod(
+            song_name=eff_title,
+            song_name_en=(song_name_en or "").strip() or eff_title,
+            author=(author or "").strip() or "DIVA-AI",
+            bpm=bpm_val,
+            extreme_dsc=ext_p,
+            ex_extreme_dsc=exex_p,
+            extreme_level=ext_level,
+            ex_extreme_level=exex_level,
+            audio_path=a_path,
+            video_path=v_path,
+            cover_image_path=cov_path,
+            cover_time_s=cov_time,
+            generate_cover=bool(generate_cover),
+            lyrics_text=eff_lyrics,
+            lyrics_offset_ms=lyr_offset,
+            pack_mode=pack_mode,
+            pack_folder_name=(pack_folder_name or "DIVA_AI_SongPack").strip(),
+            target_mods_dir=target_dir,
+            scan_mods_dir=scan_dir if scan_dir.is_dir() else None,
+            manual_pv_id=manual_id,
+            video_max_height=max_h,
+            video_crf=int(video_crf),
+            video_maxrate_mbps=maxrate_mbps,
+        )
+    except Exception as exc:
+        import traceback
+        stamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        err_tb = traceback.format_exc()
+        hist_log = DEFAULT_OUT_DIR / "mod_history.log"
+        hist_log.parent.mkdir(parents=True, exist_ok=True)
+        with hist_log.open("a", encoding="utf-8") as hf:
+            hf.write(f"[{stamp}] ERROR | {eff_title} | {exc}\n{err_tb}\n")
+        return f"打包 Mod 失败：{exc}\n\n详细报错已写入 {hist_log}", "", None
+
+    lines = [
+        f"=== Mega Mix+ Mod 合成完成（总耗时 {res['total_time_s']}s：OGG {res['ogg_time_s']}s / USM {res['usm_time_s']}s / 封面 {res['cover_time_s']}s）===",
+        f"分配 PV ID : {res['pv_tag']}（已自动避开现有 {res['occupied_scanned']} 个已占用 ID）",
+        f"Mod 目录   : {res['mod_folder']}",
+        f"打包模式   : {'追加合集 Mod' if res['pack_mode'] == 'append_pack' else '独立单曲 Mod'}",
+        f"曲目参数   : BPM={res['bpm']} | 时长={res['duration_s']}s",
+        f"音频 (OGG) : {res['song_ogg']}",
+        f"视频 (USM) : {res['movie_usm'] or '未提供视频（仅音频）'}" + (f" ({res['usm_size_mb']} MB, 上限={'不封顶' if maxrate_mbps == 0 else f'{maxrate_mbps}M'})" if res["movie_usm"] else ""),
+        f"封面 (2D)  : {res['pvtmb_farc'] or '未生成'} (选歌列表缩略图 + 曲绘背景已写入 mod_spr_db.bin)",
+        f"歌词字幕   : {'已注入 ' + str(res['lyric_lines']) + ' 句游玩字幕（写入 mod_pv_db + DSC 0x18' + (f'；自动打轴已存 {auto_aligned_lrc_path.name}' if auto_aligned_lrc_path else '') + '）' if res.get('lyric_lines') else '未提供歌词'}",
+        f"谱面 (DSC) : {', '.join(res['dsc_files'])}",
+        f"数据库     : {res['mod_pv_db']}",
+        f"配置       : {res['config_toml']}",
+        "",
+        "提示：已自动生成原生 Mega Mix+ 封面/缩略图（兼容 MegaMixThumbnailManager），并自动注入 MOVIE_PLAY/DISP 与 PV_END。",
+    ]
+    report_txt = "\n".join(lines)
+
+    # Persist per-mod log & global mod_history.log
+    stamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    mod_log = Path(res["mod_folder"]) / ".diva_ai_cache" / "mod_build.log"
+    mod_log.parent.mkdir(parents=True, exist_ok=True)
+    with mod_log.open("a", encoding="utf-8") as mf:
+        mf.write(f"\n===== [{stamp}] {eff_title} ({res['pv_tag']}) =====\n{report_txt}\n")
+    hist_log = DEFAULT_OUT_DIR / "mod_history.log"
+    hist_log.parent.mkdir(parents=True, exist_ok=True)
+    with hist_log.open("a", encoding="utf-8") as hf:
+        hf.write(
+            f"[{stamp}] {res['pv_tag']} | {eff_title} | total={res['total_time_s']}s "
+            f"(ogg={res['ogg_time_s']}s usm={res['usm_time_s']}s cov={res['cover_time_s']}s) | "
+            f"usm={res['usm_size_mb']}MB | dir={res['mod_folder']}\n"
+        )
+
+    cov_prev = res["cover_preview"] if res.get("cover_preview") and Path(res["cover_preview"]).is_file() else None
+    return report_txt, res["mod_folder"], cov_prev
+
+
+DIVA_CUSTOM_CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+
+:root, .dark {
+    --diva-bg: #090e1a;
+    --diva-panel: rgba(15, 23, 42, 0.82);
+    --diva-panel-2: rgba(20, 30, 52, 0.72);
+    --diva-border: rgba(57, 197, 187, 0.22);
+    --diva-teal: #39c5bb;
+    --diva-cyan: #38bdf8;
+    --diva-pink: #f43f5e;
+    --diva-purple: #e879f9;
+    --diva-text: #e2e8f0;
+    --diva-muted: #94a3b8;
+}
+
+body, .gradio-container {
+    background:
+        radial-gradient(900px 420px at 8% -5%, rgba(57, 197, 187, 0.16), transparent 60%),
+        radial-gradient(760px 380px at 94% 0%, rgba(232, 121, 249, 0.13), transparent 58%),
+        radial-gradient(640px 360px at 50% 100%, rgba(56, 189, 248, 0.10), transparent 65%),
+        #090e1a !important;
+    color: var(--diva-text) !important;
+    font-family: 'Inter', 'Microsoft YaHei UI', 'PingFang SC', sans-serif !important;
+}
+
+.gradio-container {
+    max-width: 1320px !important;
+    margin: 0 auto !important;
+    padding: 18px 22px 32px !important;
+}
+
+/* Hero Banner */
+.diva-hero {
+    position: relative;
+    overflow: hidden;
+    padding: 22px 26px;
+    border-radius: 18px;
+    background: linear-gradient(135deg, rgba(15, 23, 42, 0.94), rgba(17, 34, 54, 0.90));
+    border: 1px solid rgba(57, 197, 187, 0.34);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    margin-bottom: 14px;
+}
+.diva-hero::after {
+    content: "";
+    position: absolute;
+    top: 0; left: 0; right: 0; height: 3px;
+    background: linear-gradient(90deg, #2dd4bf, #39c5bb, #38bdf8, #e879f9, #f43f5e);
+}
+.diva-hero-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+.diva-title {
+    margin: 0;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    background: linear-gradient(90deg, #f8fafc 0%, #99f6e4 55%, #7dd3fc 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+}
+.diva-sub {
+    margin: 8px 0 0;
+    color: #94a3b8;
+    font-size: 13.5px;
+    line-height: 1.6;
+}
+.diva-icons {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+.diva-btn-dot {
+    width: 28px; height: 28px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 700;
+    border: 1px solid rgba(255,255,255,0.16);
+    background: rgba(15, 23, 42, 0.75);
+}
+.dot-tri { color: #2dd4bf; box-shadow: 0 0 12px rgba(45, 212, 191, 0.30); }
+.dot-cir { color: #fb7185; box-shadow: 0 0 12px rgba(251, 113, 133, 0.30); }
+.dot-cro { color: #38bdf8; box-shadow: 0 0 12px rgba(56, 189, 248, 0.30); }
+.dot-squ { color: #e879f9; box-shadow: 0 0 12px rgba(232, 121, 249, 0.30); }
+.diva-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+.diva-badge {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: #cbd5e1;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(57, 197, 187, 0.10);
+    border: 1px solid rgba(57, 197, 187, 0.28);
+}
+
+/* Glass Cards & Inputs */
+.diva-card {
+    background: var(--diva-panel) !important;
+    border: 1px solid var(--diva-border) !important;
+    border-radius: 16px !important;
+    padding: 14px !important;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.30) !important;
+}
+.gradio-container .block,
+.gradio-container .form,
+.gradio-container .panel {
+    background: rgba(15, 23, 42, 0.62) !important;
+    border-color: rgba(148, 163, 184, 0.16) !important;
+    border-radius: 12px !important;
+}
+.gradio-container label span,
+.gradio-container .label-wrap span {
+    color: #cbd5e1 !important;
+    font-weight: 500 !important;
+    font-size: 13px !important;
+}
+.gradio-container input[type="text"],
+.gradio-container input[type="number"],
+.gradio-container textarea,
+.gradio-container select {
+    background: rgba(9, 14, 26, 0.85) !important;
+    color: #f1f5f9 !important;
+    border: 1px solid rgba(148, 163, 184, 0.22) !important;
+    border-radius: 10px !important;
+}
+.gradio-container input:focus,
+.gradio-container textarea:focus {
+    border-color: #39c5bb !important;
+    box-shadow: 0 0 0 2px rgba(57, 197, 187, 0.22) !important;
+}
+
+/* Primary CTA Button */
+#diva-run-btn, #diva-mod-btn {
+    background: linear-gradient(135deg, #0d9488 0%, #39c5bb 52%, #0284c7 100%) !important;
+    color: #04131c !important;
+    font-weight: 700 !important;
+    font-size: 15.5px !important;
+    letter-spacing: 0.4px !important;
+    border: none !important;
+    border-radius: 12px !important;
+    min-height: 48px !important;
+    box-shadow: 0 8px 24px rgba(57, 197, 187, 0.34) !important;
+    transition: transform 0.14s ease, box-shadow 0.18s ease, filter 0.18s ease !important;
+}
+#diva-run-btn:hover, #diva-mod-btn:hover {
+    transform: translateY(-1px) !important;
+    filter: brightness(1.08) !important;
+    box-shadow: 0 12px 30px rgba(57, 197, 187, 0.48) !important;
+}
+#diva-open-btn, #diva-scan-btn, #diva-load-latest-btn, #diva-open-mod-btn {
+    background: rgba(30, 41, 59, 0.9) !important;
+    color: #99f6e4 !important;
+    border: 1px solid rgba(57, 197, 187, 0.35) !important;
+    border-radius: 10px !important;
+    font-weight: 600 !important;
+}
+#diva-open-btn:hover, #diva-scan-btn:hover, #diva-load-latest-btn:hover, #diva-open-mod-btn:hover {
+    background: rgba(57, 197, 187, 0.18) !important;
+}
+
+/* Tabs */
+.gradio-container .tab-nav {
+    border-bottom: 1px solid rgba(57, 197, 187, 0.22) !important;
+    gap: 6px !important;
+}
+.gradio-container .tab-nav button {
+    color: #94a3b8 !important;
+    font-weight: 600 !important;
+    border-radius: 10px 10px 0 0 !important;
+    padding: 9px 16px !important;
+}
+.gradio-container .tab-nav button.selected {
+    color: #5eead4 !important;
+    background: rgba(57, 197, 187, 0.12) !important;
+    border-color: rgba(57, 197, 187, 0.35) !important;
+}
+
+/* Monospace Timeline & Log Boxes */
+#diva-preview textarea,
+#diva-log textarea {
+    font-family: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', monospace !important;
+    font-size: 12.2px !important;
+    line-height: 1.55 !important;
+    background: rgba(6, 10, 20, 0.92) !important;
+    color: #d1fae5 !important;
+}
+#diva-log textarea {
+    color: #e2e8f0 !important;
+}
+
+/* File dropzone */
+#diva-dropzone {
+    border: 1.5px dashed rgba(57, 197, 187, 0.42) !important;
+    background: rgba(10, 18, 34, 0.72) !important;
+    border-radius: 14px !important;
+}
+#diva-dropzone:hover {
+    border-color: #39c5bb !important;
+    background: rgba(57, 197, 187, 0.06) !important;
+}
+
+.diva-author-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff1f2 !important;
+    text-decoration: none !important;
+    background: linear-gradient(135deg, rgba(251, 114, 153, 0.28), rgba(57, 197, 187, 0.24));
+    border: 1px solid rgba(251, 114, 153, 0.52);
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.diva-author-pill:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 14px rgba(251, 114, 153, 0.35);
+}
+.diva-credit-footer {
+    margin-top: 16px;
+    padding: 12px 18px;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(57, 197, 187, 0.20);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 12.5px;
+    color: #94a3b8;
+}
+.diva-credit-footer a {
+    color: #5eead4 !important;
+    font-weight: 600;
+    text-decoration: none;
+}
+.diva-credit-footer a:hover {
+    text-decoration: underline;
+}
+
+footer {
+    opacity: 0.45 !important;
+}
+"""
+
+DIVA_HERO_HTML = """
+<div class="diva-hero">
+  <div class="diva-hero-top">
+    <div>
+      <h1 class="diva-title">Project DIVA Mega Mix+ AI 制谱工作台</h1>
+      <p class="diva-sub">
+        拖入任意原曲音频即可直出 Comfy Studio 可玩 <b>.dsc</b> 谱面 ——
+        一阶段 <b>BS-Roformer 双轨人声自回归采音</b> 锁死拍点，二阶段 <b>SEGA 官方 T0 排键模型</b> 自动生成按键花色、多押、长条与 2D 飞行轨迹。
+      </p>
+    </div>
+    <div class="diva-icons" aria-hidden="true">
+      <span class="diva-btn-dot dot-tri">△</span>
+      <span class="diva-btn-dot dot-cir">○</span>
+      <span class="diva-btn-dot dot-cro">×</span>
+      <span class="diva-btn-dot dot-squ">□</span>
+    </div>
+  </div>
+  <div class="diva-badges">
+    <a class="diva-author-pill" href="https://space.bilibili.com/431800225" target="_blank" rel="noopener noreferrer">
+      ✦ Author: KuRnTa · B站主页
+    </a>
+    <span class="diva-badge">Stage-1 · 216M 双轨人声采音</span>
+    <span class="diva-badge">Stage-2 · 294首 SEGA 官方 T0 排键</span>
+    <span class="diva-badge">防漏音 2/7 共识开关</span>
+    <span class="diva-badge">一键合成 Mega Mix+ Mod (.usm + .ogg + .dsc)</span>
+  </div>
+</div>
+"""
+
+DIVA_FOOTER_HTML = """
+<div class="diva-credit-footer">
+  <div>
+    Made by <b>KuRnTa</b> ｜ Project DIVA Mega Mix+ AI Auto-Charter &amp; Mod Builder
+  </div>
+  <div>
+    Bilibili 主页：
+    <a href="https://space.bilibili.com/431800225" target="_blank" rel="noopener noreferrer">
+      space.bilibili.com/431800225
+    </a>
+    &nbsp;·&nbsp; 免费开源项目，谨防付费倒卖
+  </div>
+</div>
+"""
+
+
+def build_ui() -> gr.Blocks:
+    theme = gr.themes.Soft(
+        primary_hue="teal",
+        secondary_hue="sky",
+        neutral_hue="slate",
+    ).set(
+        body_background_fill="#090e1a",
+        body_text_color="#e2e8f0",
+        block_background_fill="#0f172a",
+        block_border_color="#1e293b",
+        block_label_text_color="#cbd5e1",
+        input_background_fill="#0b1220",
+        input_border_color="#334155",
+    )
+
+    with gr.Blocks(
+        title="DIVA AI 制谱工作台 · 双轨采音 + SEGA官方T0排键",
+        theme=theme,
+        css=DIVA_CUSTOM_CSS,
+    ) as demo:
+        gr.HTML(DIVA_HERO_HTML)
+        latest_run_state = gr.State({})
+
+        with gr.Tabs():
+            # ==================== TAB 1: AI 自动制谱 ====================
+            with gr.TabItem("AI 自动制谱（音频 / .osu → .dsc）"):
+                with gr.Row(equal_height=False):
+                    # Left Column: Dropzone, Mode, Output Dir, Primary Action
+                    with gr.Column(scale=5, elem_classes=["diva-card"]):
+                        drop_files = gr.File(
+                            label="拖入原曲音频（.mp3 / .wav / .ogg / .flac / .mp4）或 .osu / .osz 谱面",
+                            file_count="multiple",
+                            type="file",
+                            elem_id="diva-dropzone",
+                        )
+                        audio_mode = gr.Radio(
+                            choices=[MODE_DIVA_SEGA, MODE_MAPPERATORINATOR, MODE_SOME_MIDI, MODE_SEPARATE_ONLY],
+                            value=MODE_DIVA_SEGA,
+                            label="引擎模式",
+                        )
+                        detected_box = gr.Textbox(
+                            label="队列识别状态",
+                            value="等待拖入文件（支持多选批量出谱）",
+                            lines=3,
+                            interactive=False,
+                        )
+                        with gr.Row():
+                            out_dir_box = gr.Textbox(
+                                label="输出保存目录",
+                                value=str(DEFAULT_OUT_DIR),
+                                scale=3,
+                            )
+                            open_dir_btn = gr.Button("打开目录", scale=1, elem_id="diva-open-btn")
+
+                        run_btn = gr.Button("开始一键生成 DIVA .dsc 谱面", variant="primary", elem_id="diva-run-btn")
+
+                    # Right Column: Clean Tabbed Settings (Daily DIVA-AI vs Legacy Toolbox)
+                    with gr.Column(scale=7, elem_classes=["diva-card"]):
+                        with gr.Tabs():
+                            with gr.TabItem("DIVA-AI 专属制谱（推荐）"):
+                                with gr.Row():
+                                    diva_rhythm_label = gr.Dropdown(
+                                        choices=list(DIVA_RHYTHM_PROFILES.keys()),
+                                        value=next(iter(DIVA_RHYTHM_PROFILES.keys())),
+                                        label="一阶段采音底座",
+                                    )
+                                    diva_sensitivity_label = gr.Dropdown(
+                                        choices=list(DIVA_SENSITIVITY_MODES.keys()),
+                                        value=next(iter(DIVA_SENSITIVITY_MODES.keys())),
+                                        label="采音灵敏度（防漏音开关）",
+                                    )
+                                diva_slide_label = gr.Dropdown(
+                                    choices=list(DIVA_SLIDE_MODES.keys()),
+                                    value=next(iter(DIVA_SLIDE_MODES.keys())),
+                                    label="二阶段滑键模式",
+                                )
+                                with gr.Row():
+                                    diva_chord_bias = gr.Slider(
+                                        -0.5, 1.5, value=0.70, step=0.05,
+                                        label="多押张力（0.0 偏轻 / 0.7 标准SEGA / 1.2 重多押）",
+                                    )
+                                    diva_slide_bias = gr.Slider(
+                                        -1.0, 0.5, value=-0.35, step=0.05,
+                                        label="滑键密度（仅滑键模式生效，越低越克制）",
+                                    )
+                                with gr.Row():
+                                    diva_reuse_stage1 = gr.Checkbox(
+                                        label="复用上次采音（同曲调多押 / 开关滑键 / 换种子，15秒极速重排）",
+                                        value=False,
+                                    )
+                                    diva_seed = gr.Number(value=42, precision=0, label="排键随机种子")
+
+                                with gr.Accordion("高级分轨辅助（可选：原曲+官方Off-Vocal抵消 / 单人声 / 单无人声 / 双轨，默认自动识别）", open=False):
+                                    diva_stem_mode_label = gr.Dropdown(
+                                        choices=list(DIVA_STEM_MODES.keys()),
+                                        value=next(iter(DIVA_STEM_MODES.keys())),
+                                        label="分轨输入模式",
+                                    )
+                                    with gr.Row():
+                                        diva_custom_vocal_file = gr.File(
+                                            label="纯人声轨（可选，支持单人声模式或双轨辅助）",
+                                            file_count="single",
+                                            type="file",
+                                        )
+                                        diva_custom_inst_file = gr.File(
+                                            label="纯伴奏 / 官方 Off-Vocal（可配左侧原曲自动对齐抠人声，或单独使用）",
+                                            file_count="single",
+                                            type="file",
+                                        )
+
+                                with gr.Accordion("节拍与飞速微调（默认留空全自动识别，一般不用改）", open=False):
+                                    with gr.Row():
+                                        manual_bpm_box = gr.Textbox(label="手动锁定 BPM", placeholder="留空自动识别")
+                                        global_offset_box = gr.Textbox(label="手动全局偏移 (ms)", placeholder="留空自动校准")
+                                    with gr.Row():
+                                        flying_time_ms = gr.Slider(
+                                            200, 1500, value=1000, step=50,
+                                            label="飞入时间 TARGET_FLYING_TIME (ms，歌姬计划标准 1000)",
+                                        )
+                                        export_json = gr.Checkbox(label="同时导出 .json 统计", value=True)
+                                    with gr.Row():
+                                        bpm_min_box = gr.Number(value=85, label="BPM 下限")
+                                        bpm_max_box = gr.Number(value=195, label="BPM 上限")
+                                        subdivision_box = gr.Dropdown(choices=[4, 2, 8], value=4, label="分音精度")
+                                        center_only = gr.Checkbox(label="居中排布(仅旧模式)", value=False)
+
+                            with gr.TabItem("进阶工具箱（原版 V32 / SOME / .osu 转换）"):
+                                with gr.Accordion("Mapperatorinator V32 原版制谱参数", open=False):
+                                    mapper_gamemode_label = gr.Dropdown(
+                                        choices=list(MAPPER_MODE_CHOICES.keys()),
+                                        value="osu!taiko 太鼓模式（单轨咚咔，最贴合歌姬计划，推荐）",
+                                        label="生成模式",
+                                    )
+                                    with gr.Row():
+                                        mapper_difficulty = gr.Slider(
+                                            2.0, 7.0, value=4.2, step=0.1, label="目标星级难度"
+                                        )
+                                        mapper_year = gr.Slider(2015, 2024, value=2023, step=1, label="编谱年代风格")
+                                    with gr.Row():
+                                        mapper_super_timing = gr.Checkbox(label="启用 Super Timing 20轮定拍", value=True)
+                                        mapper_auto_align = gr.Checkbox(label="自动补偿解码偏移", value=True)
+                                        mapper_seed = gr.Number(value=42, precision=0, label="随机种子")
+
+                                with gr.Accordion("SOME 歌声转MIDI / BS-Roformer 人声分离参数", open=False):
+                                    sep_model = gr.Dropdown(
+                                        choices=[extract_vocals.DEFAULT_MODEL, extract_vocals.ALT_MODEL],
+                                        value=extract_vocals.DEFAULT_MODEL,
+                                        label="分离模型",
+                                    )
+                                    with gr.Row():
+                                        gate_threshold = gr.Slider(0.01, 0.12, value=0.04, step=0.01, label="噪声门限")
+                                        enable_clean = gr.Checkbox(label="FFmpeg 带通+Gate 清洗", value=True)
+                                    with gr.Row():
+                                        include_interludes = gr.Checkbox(label="间奏补齐伴奏鼓点", value=True)
+                                        melodic_layout = gr.Checkbox(label="按音高排布位置", value=True)
+                                        midi_quantize = gr.Checkbox(label="1/16 锁拍", value=True)
+                                        midi_alternate = gr.Checkbox(label=">4连打交替", value=True)
+                                    with gr.Row():
+                                        min_vocal_note_ms = gr.Slider(30, 120, value=55, step=5, label="最短人声音符 (ms)")
+                                        interlude_delta = gr.Slider(0.04, 0.25, value=0.08, step=0.02, label="间奏灵敏度")
+                                        midi_min_hold = gr.Slider(250, 900, value=450, step=25, label="长条阈值 (ms)")
+
+                                with gr.Accordion("直接拖入 .osu / .osz 转换参数", open=False):
+                                    with gr.Row():
+                                        diff_filter = gr.Textbox(label=".osz 难度筛选", placeholder="留空默认首份")
+                                        convert_all_diffs = gr.Checkbox(label="转换全部难度", value=False)
+                                    with gr.Row():
+                                        osu_auto_align = gr.Checkbox(label="自动时移校准", value=True)
+                                        osu_prune_ghosts = gr.Checkbox(label="过滤空拍垫键", value=False)
+                                        no_chords = gr.Checkbox(label="过滤多押", value=True)
+                                        alternate_streams = gr.Checkbox(label="连打双键交替", value=True)
+                                        quantize_box = gr.Checkbox(label="1/16 吸附", value=False)
+                                    with gr.Row():
+                                        chord_window = gr.Slider(0, 80, value=25, step=5, label="多押窗口 (ms)")
+                                        min_gap = gr.Slider(0, 200, value=0, step=5, label="碎音阈值 (0=自动)")
+                                        stream_threshold = gr.Slider(0, 400, value=0, step=10, label="连打阈值 (0=自动)")
+                                        min_hold = gr.Slider(100, 600, value=250, step=10, label="最短长条 (ms)")
+
+                # Bottom Output Dashboard
+                with gr.Group(elem_classes=["diva-card"]):
+                    with gr.Tabs():
+                        with gr.TabItem("成谱产物与运行日志"):
+                            with gr.Row():
+                                with gr.Column(scale=6):
+                                    status_log = gr.Textbox(
+                                        label="运行日志与谱面结构统计",
+                                        lines=9,
+                                        interactive=False,
+                                        elem_id="diva-log",
+                                    )
+                                with gr.Column(scale=4):
+                                    output_files = gr.File(
+                                        label="产物下载（.dsc / timeline_preview.txt / chart_summary.json）",
+                                        interactive=False,
+                                    )
+                            with gr.Row():
+                                vocals_audio = gr.Audio(
+                                    label="分离人声轨试听",
+                                    type="filepath",
+                                    interactive=False,
+                                )
+                                vocals_path_box = gr.Textbox(
+                                    label="缓存人声路径",
+                                    lines=2,
+                                    interactive=False,
+                                )
+
+                        with gr.TabItem("时间轴预览（前 55 行）"):
+                            preview_box = gr.Textbox(
+                                label="timeline_preview.txt",
+                                lines=18,
+                                interactive=False,
+                                elem_id="diva-preview",
+                            )
+
+            # ==================== TAB 2: 一键合成 Mega Mix+ Mod ====================
+            with gr.TabItem("一键合成 Mega Mix+ Mod（视频 + 音乐 + 谱面 → 游戏 mods）"):
+                with gr.Row(equal_height=False):
+                    with gr.Column(scale=5, elem_classes=["diva-card"]):
+                        load_latest_btn = gr.Button(
+                            "载入刚才 AI 生成的最新谱面与素材",
+                            elem_id="diva-load-latest-btn",
+                        )
+                        with gr.Row():
+                            mod_video_file = gr.File(
+                                label="拖入 MV 视频（.mp4/.mkv/.webm，自动转 .usm 并可抽音轨）",
+                                file_count="single",
+                                type="file",
+                            )
+                            mod_audio_file = gr.File(
+                                label="拖入独立音频（可选；留空自动抽视频音轨转 .ogg）",
+                                file_count="single",
+                                type="file",
+                            )
+                        with gr.Row():
+                            mod_ext_dsc_file = gr.File(
+                                label="Extreme 谱面 (.dsc，推荐无滑键版)",
+                                file_count="single",
+                                type="file",
+                            )
+                            mod_exex_dsc_file = gr.File(
+                                label="EX-Extreme 谱面 (.dsc，可选滑键版)",
+                                file_count="single",
+                                type="file",
+                            )
+                        mod_cover_file = gr.File(
+                            label="自定义封面图（可选 .png/.jpg；留空自动从 MV 截取高清帧生成选歌缩略图 + 曲绘背景）",
+                            file_count="single",
+                            type="file",
+                        )
+                        with gr.Accordion("游玩歌词字幕（支持 LRC / SRT / 纯文本 AI 自动打轴，支持双语两行）", open=False):
+                            mod_lyrics_file = gr.File(
+                                label="上传歌词文件（支持 .lrc / .srt，也支持无时间轴的纯文本 .txt）",
+                                file_count="single",
+                                type="file",
+                            )
+                            mod_lyrics_text = gr.Textbox(
+                                label="或直接粘贴歌词（LRC / SRT 或纯文本；点下方按钮可一键 AI 打轴并实时预览）",
+                                placeholder="[00:12.34]第一句歌词\n[00:16.80]第二句歌词\n（也可以直接粘贴无时间轴的纯文本歌词）",
+                                lines=6,
+                            )
+                            with gr.Row():
+                                mod_align_lang = gr.Dropdown(
+                                    choices=list(LYRIC_ALIGN_LANGS.keys()),
+                                    value=next(iter(LYRIC_ALIGN_LANGS.keys())),
+                                    label="打轴语言",
+                                )
+                                mod_align_model = gr.Dropdown(
+                                    choices=list(LYRIC_ALIGN_MODELS.keys()),
+                                    value=next(iter(LYRIC_ALIGN_MODELS.keys())),
+                                    label="对齐模型",
+                                )
+                            with gr.Row():
+                                mod_align_btn = gr.Button(
+                                    "AI 自动打轴（纯文本歌词 → 生成带时间戳 LRC）",
+                                    elem_id="diva-scan-btn",
+                                )
+                                mod_auto_align_plain = gr.Checkbox(
+                                    label="塞入纯文本歌词时，打包自动触发 AI 打轴",
+                                    value=True,
+                                )
+                            mod_lyrics_offset = gr.Textbox(
+                                label="歌词整体时间微调 ms（留空 0；负数提前、正数延后，例：-300）",
+                                placeholder="0",
+                            )
+                        with gr.Accordion("或直接粘贴/查看已载入的本地文件路径", open=False):
+                            mod_video_path_txt = gr.Textbox(label="视频路径", placeholder="拖入文件或点击上方载入按钮自动填充")
+                            mod_audio_path_txt = gr.Textbox(label="音频路径", placeholder="留空则从视频自动提取音轨")
+                            mod_ext_dsc_txt = gr.Textbox(label="Extreme .dsc 路径")
+                            mod_exex_dsc_txt = gr.Textbox(label="EX-Extreme .dsc 路径")
+
+                    with gr.Column(scale=7, elem_classes=["diva-card"]):
+                        with gr.Row():
+                            mod_song_name = gr.Textbox(label="曲名（游戏内显示）", placeholder="例：千本樱 / 留空自动取文件名")
+                            mod_song_name_en = gr.Textbox(label="英文 / 罗马音曲名（可选）", placeholder="留空与曲名一致")
+                        with gr.Row():
+                            mod_author = gr.Textbox(label="谱师 / 作者名", value="DIVA-AI")
+                            mod_bpm = gr.Textbox(label="显示 BPM（留空自动从 .dsc 读取）", placeholder="自动")
+                            mod_ext_lv = gr.Dropdown(
+                                choices=diva_mod_builder.LEVEL_CHOICES,
+                                value="PV_LV_08_5",
+                                label="Extreme 星级",
+                            )
+                            mod_exex_lv = gr.Dropdown(
+                                choices=diva_mod_builder.LEVEL_CHOICES,
+                                value="PV_LV_09_0",
+                                label="EX-Extreme 星级",
+                            )
+
+                        mod_pack_mode = gr.Radio(
+                            choices=list(MOD_PACK_MODES.keys()),
+                            value=next(iter(MOD_PACK_MODES.keys())),
+                            label="打包模式（支持单曲独立 Mod / 合集持续追加）",
+                        )
+                        with gr.Row():
+                            mod_pack_folder = gr.Textbox(
+                                label="合集 Mod 文件夹名（仅追加模式生效）",
+                                value="DIVA_AI_SongPack",
+                            )
+                            mod_manual_pv_id = gr.Textbox(
+                                label="手动指定 PV ID（强烈建议留空自动防冲突）",
+                                placeholder="自动分配 11001+ 无冲突安全编号",
+                            )
+
+                        with gr.Row():
+                            mod_game_dir = gr.Textbox(
+                                label="Mega Mix+ 游戏 mods 目录（自动扫描所有已装 Mod 防止 PV ID 冲突）",
+                                value=str(diva_mod_builder.DEFAULT_MODS_DIR),
+                                scale=3,
+                            )
+                            scan_id_btn = gr.Button("扫描空闲 PV ID", scale=1, elem_id="diva-scan-btn")
+
+                        with gr.Row():
+                            mod_export_direct = gr.Checkbox(
+                                label="直接生成到游戏 mods 目录（立即可玩；取消则导出到 gui_output/mods_out）",
+                                value=True,
+                            )
+                            mod_gen_cover = gr.Checkbox(
+                                label="自动生成游戏封面（选歌缩略图 + 曲绘 + 背景）",
+                                value=True,
+                            )
+                        with gr.Accordion("封面截帧 & 视频转码参数（Criware VP9 .usm）", open=False):
+                            with gr.Row():
+                                mod_cover_time = gr.Textbox(
+                                    label="MV 自动截帧秒数（留空智能挑副歌亮帧）",
+                                    placeholder="留空自动选亮帧，例如填 35",
+                                )
+                                mod_video_res = gr.Dropdown(
+                                    choices=["1080p（清晰，推荐）", "720p（转码更快、体积更小）"],
+                                    value="1080p（清晰，推荐）",
+                                    label="最大分辨率",
+                                )
+                                mod_video_bitrate = gr.Dropdown(
+                                    choices=list(MOD_VIDEO_BITRATES.keys()),
+                                    value=next(iter(MOD_VIDEO_BITRATES.keys())),
+                                    label="视频码率上限（防高动态 MV 体积虚胖）",
+                                )
+                                mod_video_crf = gr.Slider(
+                                    20, 34, value=28, step=1,
+                                    label="VP9 画质 CRF（24高清 / 28均衡 / 32小体积）",
+                                )
+
+                        mod_build_btn = gr.Button(
+                            "一键合成 Mega Mix+ Mod（自动转 .usm + .ogg + 生成封面 + 写 mod_pv_db）",
+                            variant="primary",
+                            elem_id="diva-mod-btn",
+                        )
+
+                with gr.Group(elem_classes=["diva-card"]):
+                    with gr.Row():
+                        mod_status_log = gr.Textbox(
+                            label="Mod 合成日志与 PV ID 冲突检测报告",
+                            lines=10,
+                            interactive=False,
+                            elem_id="diva-log",
+                            scale=5,
+                        )
+                        with gr.Column(scale=3):
+                            mod_cover_preview = gr.Image(
+                                label="已生成封面预览（选歌缩略图 / 曲绘）",
+                                type="filepath",
+                                interactive=False,
+                            )
+                        with gr.Column(scale=2):
+                            mod_out_folder_box = gr.Textbox(label="最新 Mod 目录", lines=3, interactive=False)
+                            open_mod_folder_btn = gr.Button("打开生成好的 Mod 目录", elem_id="diva-open-mod-btn")
+
+        drop_files.change(inspect_uploaded_files, inputs=[drop_files, audio_mode], outputs=detected_box)
+        audio_mode.change(inspect_uploaded_files, inputs=[drop_files, audio_mode], outputs=detected_box)
+        open_dir_btn.click(open_folder, inputs=out_dir_box, outputs=status_log)
+        run_btn.click(
+            run_pipeline,
+            inputs=[
+                drop_files,
+                audio_mode,
+                out_dir_box,
+                diva_rhythm_label,
+                diva_sensitivity_label,
+                diva_slide_label,
+                diva_chord_bias,
+                diva_slide_bias,
+                diva_reuse_stage1,
+                diva_seed,
+                diva_stem_mode_label,
+                diva_custom_vocal_file,
+                diva_custom_inst_file,
+                mapper_gamemode_label,
+                mapper_difficulty,
+                mapper_super_timing,
+                mapper_auto_align,
+                mapper_year,
+                mapper_seed,
+                manual_bpm_box,
+                global_offset_box,
+                bpm_min_box,
+                bpm_max_box,
+                subdivision_box,
+                flying_time_ms,
+                center_only,
+                export_json,
+                sep_model,
+                gate_threshold,
+                enable_clean,
+                include_interludes,
+                melodic_layout,
+                midi_quantize,
+                midi_alternate,
+                min_vocal_note_ms,
+                interlude_delta,
+                midi_min_hold,
+                diff_filter,
+                convert_all_diffs,
+                osu_auto_align,
+                osu_prune_ghosts,
+                no_chords,
+                alternate_streams,
+                quantize_box,
+                chord_window,
+                min_gap,
+                stream_threshold,
+                min_hold,
+            ],
+            outputs=[status_log, vocals_audio, vocals_path_box, output_files, preview_box, latest_run_state],
+        )
+
+        # Tab 2 Mod Builder events
+        scan_id_btn.click(
+            scan_mods_pv_id_ui,
+            inputs=[mod_game_dir, mod_pack_mode, mod_pack_folder],
+            outputs=mod_status_log,
+        )
+        load_latest_btn.click(
+            load_latest_to_mod_tab,
+            inputs=[latest_run_state],
+            outputs=[
+                mod_video_path_txt,
+                mod_audio_path_txt,
+                mod_ext_dsc_txt,
+                mod_exex_dsc_txt,
+                mod_song_name,
+                mod_bpm,
+                mod_status_log,
+            ],
+        )
+        mod_align_btn.click(
+            align_lyrics_ui,
+            inputs=[
+                mod_video_file,
+                mod_audio_file,
+                mod_video_path_txt,
+                mod_audio_path_txt,
+                mod_lyrics_file,
+                mod_lyrics_text,
+                mod_lyrics_offset,
+                mod_align_lang,
+                mod_align_model,
+                latest_run_state,
+            ],
+            outputs=[mod_lyrics_text, mod_status_log],
+        )
+        mod_build_btn.click(
+            run_mod_packager_ui,
+            inputs=[
+                mod_video_file,
+                mod_audio_file,
+                mod_cover_file,
+                mod_ext_dsc_file,
+                mod_exex_dsc_file,
+                mod_lyrics_file,
+                mod_lyrics_text,
+                mod_lyrics_offset,
+                mod_auto_align_plain,
+                mod_align_lang,
+                mod_align_model,
+                latest_run_state,
+                mod_video_path_txt,
+                mod_audio_path_txt,
+                mod_ext_dsc_txt,
+                mod_exex_dsc_txt,
+                mod_song_name,
+                mod_song_name_en,
+                mod_author,
+                mod_bpm,
+                mod_ext_lv,
+                mod_exex_lv,
+                mod_pack_mode,
+                mod_pack_folder,
+                mod_game_dir,
+                mod_export_direct,
+                mod_manual_pv_id,
+                mod_gen_cover,
+                mod_cover_time,
+                mod_video_res,
+                mod_video_bitrate,
+                mod_video_crf,
+            ],
+            outputs=[mod_status_log, mod_out_folder_box, mod_cover_preview],
+        )
+        open_mod_folder_btn.click(open_folder, inputs=mod_out_folder_box, outputs=mod_status_log)
+        gr.HTML(DIVA_FOOTER_HTML)
+
+    return demo
+
+
+if __name__ == "__main__":
+    port = find_available_port(7861)
+    demo = build_ui()
+    demo.queue(4).launch(server_name="127.0.0.1", server_port=port, inbrowser=True, share=False)

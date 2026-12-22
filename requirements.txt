@@ -1,0 +1,18 @@
+# Core UI & Media Packaging
+gradio==3.50.2
+pillow>=10.0.0
+numpy>=1.24.0
+soundfile>=0.12.1
+wannacri>=0.2.0
+
+# Stage-1 & Stage-2 AI Charting (install PyTorch CUDA separately, e.g. torch>=2.4+cu12x)
+transformers>=4.46.0
+scipy>=1.11.0
+librosa>=0.10.1
+tqdm>=4.66.0
+
+# Vocal Separation (BS-Roformer)
+audio-separator>=0.24.0
+
+# Plain-Text Lyrics AI Forced Alignment (Whisper DTW)
+stable-ts>=2.18.0

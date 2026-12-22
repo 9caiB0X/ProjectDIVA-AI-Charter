@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# Model checkpoints & large binaries (upload weights to GitHub Releases / ModelScope / Hugging Face)
+diva_v32/checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.onnx
+
+# User media, datasets & runtime outputs
+gui_output/
+data/
+test_audio/
+*.mp3
+*.wav
+*.ogg
+*.flac
+*.m4a
+*.mp4
+*.mkv
+*.webm
+*.usm
+*.ivf
+*.farc
+*.dsc
+*.osu
+*.osz
+*.lrc
+*.srt
+*.tar
+*.zip
+
+# Third-party repos cloned alongside this project
+Mapperatorinator/
+SOME/
+
+# IDE / OS / local agent files
+.vscode/
+.idea/
+.agents/
+.DS_Store
+Thumbs.db
