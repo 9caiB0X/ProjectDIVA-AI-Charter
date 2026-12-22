@@ -105,7 +105,7 @@ set "_CAND=%~1"
 set "_ARG=%~2"
 if "%_CAND%"=="" exit /b 0
 if not "%_CAND%"=="py" if not exist "%_CAND%" exit /b 0
-"%_CAND%" %_ARG% -c "import sys, venv; assert sys.version_info >= (3, 10)" >nul 2>&1
+"%_CAND%" %_ARG% -c "import sys, venv; assert (3, 10) <= sys.version_info[:2] <= (3, 12)" >nul 2>&1
 if errorlevel 1 exit /b 0
 set "BASE_PY=%_CAND%"
 set "BASE_ARGS=%_ARG%"
