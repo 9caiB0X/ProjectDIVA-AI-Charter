@@ -128,4 +128,4 @@ python diva_pipeline_ui.py
 
 - **原创作者**：**KuRnTa**（B 站主页：[https://space.bilibili.com/431800225](https://space.bilibili.com/431800225)）
 - 感谢 [Mapperatorinator](https://github.com/OliBomby/Mapperatorinator)、[python-audio-separator (BS-Roformer)](https://github.com/nomadkaraoke/python-audio-separator)、[WannaCRI](https://github.com/donmai-me/WannaCRI)、[stable-ts](https://github.com/jianfch/stable-ts) 以及 Project DIVA 社区工具生态。
-- 本项目完全免费开源（详见 `LICENSE`），不包含任何游戏本体文件、官方谱面数据或受版权保护的音视频素材；若你是花钱从二手渠道买到的，请立刻申请退款！
+- 本项目完全免费开源（详见 `LICENSE`），不包含任何游戏本体文件、官方谱面数据或受版权保护的音视频素材。
