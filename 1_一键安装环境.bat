@@ -12,45 +12,19 @@ echo.
 set "BASE_PY="
 set "BASE_ARGS="
 
-REM 1) Try Windows Python launcher (py -3.10)
-where py >nul 2>&1
-if %errorlevel%==0 (
-    py -3.10 -c "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
-    if %errorlevel%==0 (
-        set "BASE_PY=py"
-        set "BASE_ARGS=-3.10"
-    )
-)
-
-REM 2) Try python in PATH (verify it is real Python, not Microsoft Store stub)
-if not defined BASE_PY (
-    for /f "delims=" %%P in ('where python 2^>nul') do (
-        if not defined BASE_PY (
-            "%%P" -c "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
-            if not errorlevel 1 set "BASE_PY=%%P"
-        )
-    )
-)
-
-REM 3) Try standard Python 3.10/3.11 and Anaconda/Miniconda install paths (even if not in PATH)
-if not defined BASE_PY (
-    for %%C in (
-        "%LOCALAPPDATA%\Programs\Python\Python310\python.exe"
-        "%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
-        "C:\Python310\python.exe"
-        "C:\Python311\python.exe"
-        "%USERPROFILE%\anaconda3\envs\mapperatorinator\python.exe"
-        "%USERPROFILE%\anaconda3\python.exe"
-        "%USERPROFILE%\miniconda3\python.exe"
-        "C:\ProgramData\anaconda3\python.exe"
-        "C:\ProgramData\miniconda3\python.exe"
-    ) do (
-        if not defined BASE_PY if exist %%C (
-            %%C -c "import sys; assert sys.version_info >= (3, 10)" >nul 2>&1
-            if not errorlevel 1 set "BASE_PY=%%~C"
-        )
-    )
-)
+call :try_py py -3.10
+call :try_py py -3.11
+call :try_py py -3
+for /f "delims=" %%P in ('where python 2^>nul') do call :try_py "%%P"
+call :try_py "%LOCALAPPDATA%\Programs\Python\Python310\python.exe"
+call :try_py "%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
+call :try_py "C:\Python310\python.exe"
+call :try_py "C:\Python311\python.exe"
+call :try_py "%USERPROFILE%\anaconda3\envs\mapperatorinator\python.exe"
+call :try_py "%USERPROFILE%\anaconda3\python.exe"
+call :try_py "%USERPROFILE%\miniconda3\python.exe"
+call :try_py "C:\ProgramData\anaconda3\python.exe"
+call :try_py "C:\ProgramData\miniconda3\python.exe"
 
 if not defined BASE_PY (
     echo [ERROR] Python 3.10+ not found. Please install Python 3.10 and check Add to PATH:
@@ -123,3 +97,16 @@ echo   1. Drop DIVA_AI_weights_core.zip into this folder (auto-extracted)
 echo   2. Double-click start_diva_gui.bat to launch!
 echo ==================================================================
 pause
+exit /b 0
+
+:try_py
+if defined BASE_PY exit /b 0
+set "_CAND=%~1"
+set "_ARG=%~2"
+if "%_CAND%"=="" exit /b 0
+if not "%_CAND%"=="py" if not exist "%_CAND%" exit /b 0
+"%_CAND%" %_ARG% -c "import sys, venv; assert sys.version_info >= (3, 10)" >nul 2>&1
+if errorlevel 1 exit /b 0
+set "BASE_PY=%_CAND%"
+set "BASE_ARGS=%_ARG%"
+exit /b 0
