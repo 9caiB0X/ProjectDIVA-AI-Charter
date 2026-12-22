@@ -563,8 +563,41 @@ def generate_song_rhythm(
 
     all_hits_padded: list[RhythmHit] = []
     win_start_s = 0.0
+    n_wins_est = max(1, int(np.ceil(max(0.0, total_dur_s - V32_WIN_MS / 1000.0) / hop_s)) + 1)
 
+    # Adapt generation chunk batch size dynamically from ACTUAL free GPU VRAM:
+    # - RTX 3060 Ti (8GB) free >= 4.0GB -> batch=5 runs in 1 pass (~2x faster than 3+2, ~2.9GB peak!)
+    # - free 2.2..4.0GB -> batch=3 (~1.6GB peak)
+    # - free < 2.2GB (e.g. game/browser occupying VRAM) -> batch=1 to avoid 10x WDDM shared-RAM slowdown!
+    max_gen_batch = 3
+    if device.type == "cuda":
+        try:
+            free_b, total_b = torch.cuda.mem_get_info(device)
+            free_gb = free_b / (1024.0 ** 3)
+            total_gb = total_b / (1024.0 ** 3)
+            if free_gb >= 4.0:
+                max_gen_batch = 5
+            elif free_gb >= 2.2:
+                max_gen_batch = 3
+            else:
+                max_gen_batch = 1
+                print(
+                    f"[Stage-1] WARNING: Free VRAM is low ({free_gb:.2f}/{total_gb:.1f} GB — another game/app using GPU?). "
+                    f"Using batch=1 to avoid Windows shared-RAM 10x slowdown!",
+                    flush=True,
+                )
+            print(
+                f"[Stage-1] Streaming {n_wins_est} windows | ensemble={ensemble} (batch={max_gen_batch}) | "
+                f"freeVRAM={free_gb:.2f}/{total_gb:.1f} GB",
+                flush=True,
+            )
+        except Exception:
+            max_gen_batch = 3
+
+    win_idx = 0
     while win_start_s < total_dur_s - 0.5:
+        t_win = time.time()
+        win_idx += 1
         win_start_ms = win_start_s * 1000.0
         st_samp = int(round(win_start_s * V32_SR))
         fm = np.zeros((1, V32_WIN_SAMPLES), dtype=np.float32)
@@ -603,9 +636,11 @@ def generate_song_rhythm(
 
         do_sample = temperature > 0.05
         n_ret = max(1, int(ensemble)) if do_sample else 1
-        # Chunk num_return_sequences <= 3 to keep KV-cache safely inside 8GB VRAM (prevents Windows WDDM shared-RAM 10x slowdown!)
-        max_gen_batch = 3
+        # Cap max_new_tokens proportionally to actual audio remaining in this window (prevents outro silence token-spam)
+        rem_win_s = max(1.0, min(V32_WIN_MS / 1000.0, total_dur_s - win_start_s))
+        win_max_tok = min(int(max_new_tokens), max(96, int(round(rem_win_s * 24.0))))
         cand_lists: list[list[RhythmHit]] = []
+        max_gen_tok = 0
         cutoff_ms = lb_end_ms if win_start_s > 0.0 else pad_ms
         with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
             enc_out = model.encode_dual(fm_t, fv_t, fd_t)
@@ -615,7 +650,7 @@ def generate_song_rhythm(
                 out_ids = model.base.generate(
                     encoder_outputs=enc_out,
                     decoder_input_ids=di_t,
-                    max_new_tokens=max_new_tokens,
+                    max_new_tokens=win_max_tok,
                     eos_token_id=codec.eos_id,
                     pad_token_id=codec.pad_id,
                     do_sample=do_sample,
@@ -625,6 +660,7 @@ def generate_song_rhythm(
                     logits_processor=lp,
                     use_cache=True,
                 )
+                max_gen_tok = max(max_gen_tok, int(out_ids.shape[1] - len(prompt)))
                 for b in range(out_ids.shape[0]):
                     gen_ids = out_ids[b].tolist()[len(prompt) :]
                     cand_lists.append(
@@ -634,6 +670,7 @@ def generate_song_rhythm(
         # Extra shifted opening pass (only for win_start_s == 0.0 when pad_s == 0):
         # Song opening (0-8s) suffers from cold-start empty lookback AND t=0 mel-encoder boundary.
         # Adding one +2.5s padded perspective gives 2x candidates & mid-window framing for +3s runtime!
+        prev_n = len(all_hits_padded)
         if win_start_s == 0.0 and pad_s < 0.5 and do_sample and orig_dur_s >= 8.0:
             shift_s = 2.5
             shift_samps = int(round(shift_s * V32_SR))
@@ -731,6 +768,12 @@ def generate_song_rhythm(
                 )
             )
 
+        win_dt = time.time() - t_win
+        win_added = len(all_hits_padded) - prev_n
+        print(
+            f"[Stage-1] W{win_idx:02d}/{n_wins_est:02d} ({win_start_s:5.1f}s) | {win_dt:4.1f}s | tok={max_gen_tok:3d} | +{win_added:2d} hits",
+            flush=True,
+        )
         if win_start_s + V32_WIN_MS / 1000.0 >= total_dur_s:
             break
         win_start_s += hop_s

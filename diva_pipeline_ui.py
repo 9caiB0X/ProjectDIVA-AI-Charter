@@ -267,17 +267,42 @@ def run_diva_sega_pipeline(
     env = os.environ.copy()
     env["HF_HUB_DISABLE_XET"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
-    res = subprocess.run(cmd, cwd=str(ROOT_DIR), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    env["PYTHONIOENCODING"] = "utf-8"
 
-    # Always persist full per-song log + global timing history so slow runs can be diagnosed anytime!
+    # Stream output line-by-line to BOTH console and pipeline.log in real time (never 0 bytes even if interrupted!)
     log_path = out_dir / "pipeline.log"
     stamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    header = f"\n===== [{stamp}] {audio_path.name} (exit={res.returncode}) =====\nCMD: {' '.join(cmd)}\n"
+    captured_lines: list[str] = []
     with log_path.open("a", encoding="utf-8") as lf:
-        lf.write(header + (res.stdout or "") + "\n")
+        lf.write(f"\n===== [{stamp}] {audio_path.name} (running...) =====\nCMD: {' '.join(cmd)}\n")
+        lf.flush()
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(ROOT_DIR),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            captured_lines.append(line)
+            lf.write(line)
+            lf.flush()
+            try:
+                print(line, end="", flush=True)
+            except Exception:
+                pass
+        rc = proc.wait()
+        lf.write(f"===== [exit={rc}] =====\n")
+        lf.flush()
+    full_stdout = "".join(captured_lines)
 
-    if res.returncode != 0:
-        raise RuntimeError(f"DIVA-AI 制谱执行失败 (exit={res.returncode}，完整日志见 {log_path}):\n{res.stdout[-1200:]}")
+    if rc != 0:
+        raise RuntimeError(f"DIVA-AI 制谱执行失败 (exit={rc}，完整日志见 {log_path}):\n{full_stdout[-1200:]}")
 
     short_stem = audio_path.stem[:36].strip() or "track"
     dsc_path = out_dir / f"{short_stem}_sega_{diff}.dsc"
@@ -286,7 +311,7 @@ def run_diva_sega_pipeline(
     if not dsc_path.is_file():
         dscs = sorted(out_dir.glob("*.dsc"), key=lambda p: p.stat().st_mtime, reverse=True)
         if not dscs:
-            raise FileNotFoundError(f"未找到生成的 .dsc 文件:\n{res.stdout[-800:]}")
+            raise FileNotFoundError(f"未找到生成的 .dsc 文件:\n{full_stdout[-800:]}")
         dsc_path = dscs[0]
     summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
     hist_log = DEFAULT_OUT_DIR / "history.log"
