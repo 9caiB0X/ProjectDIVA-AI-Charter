@@ -70,9 +70,73 @@ MODE_MAPPERATORINATOR = "Mapperatorinator V32 原版直出（备选）"
 MODE_SOME_MIDI = "BS-Roformer + SOME 歌声转MIDI直出（纯人声旋律路线）"
 MODE_SEPARATE_ONLY = "仅人声分离与伴奏提取（BS-Roformer + FFmpeg）"
 
+def _auto_extract_weight_zips(root: Path) -> None:
+    """If the user dropped DIVA_AI_weights_*.zip directly into the repo folder (without unzipping),
+    automatically extract them cleanly into `root` on startup!"""
+    import zipfile
+    cand_zips: list[Path] = []
+    for folder in (root, root / "diva_v32", root / "diva_v32" / "checkpoints"):
+        if folder.is_dir():
+            cand_zips.extend(sorted(folder.glob("DIVA_AI_weights_*.zip")))
+    for zp in cand_zips:
+        try:
+            with zipfile.ZipFile(zp, "r") as zf:
+                names = zf.namelist()
+                if not any("checkpoints/" in n for n in names):
+                    continue
+                # Skip if all files already exist
+                if all((root / n).is_file() for n in names if not n.endswith("/")):
+                    continue
+                print(f"[AutoSetup] 检测到权重压缩包 {zp.name}，正在自动解压到项目目录...")
+                zf.extractall(root)
+                print(f"[AutoSetup] 已自动解压完成: {zp.name}")
+        except Exception as exc:
+            print(f"[AutoSetup] 自动解压 {zp.name} 失败: {exc}")
+
+
+def _find_rhythm_ckpt(root: Path, variant_hint: str) -> Path:
+    """Find Stage-1 checkpoint even if user extracted the zip into an extra nested subfolder."""
+    default_p = root / "diva_v32" / "checkpoints" / variant_hint / "best_rhythm_v32"
+    if (default_p / "model.safetensors").is_file() or (default_p / "pytorch_model.bin").is_file():
+        return default_p
+    skip_dirs = {".git", ".venv", "venv", "gui_output", "Mapperatorinator", "SOME", "__pycache__"}
+    hits: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+        rel_depth = len(Path(dirpath).relative_to(root).parts)
+        if rel_depth > 6:
+            dirnames[:] = []
+            continue
+        if ("model.safetensors" in filenames or "pytorch_model.bin" in filenames) and "vocal_adapter.pt" in filenames:
+            hits.append(Path(dirpath))
+    for h in hits:
+        if variant_hint.lower() in str(h).lower():
+            return h
+    return hits[0] if (hits and variant_hint == "rhythm_dual_v2_final") else default_p
+
+
+def _find_layout_ckpt(root: Path) -> Path:
+    """Find Stage-2 SEGA T0 layout checkpoint even if nested inside an extracted zip folder."""
+    default_p = root / "diva_v32" / "checkpoints" / "layout_t0_v1" / "best_layout_t0.pt"
+    if default_p.is_file():
+        return default_p
+    skip_dirs = {".git", ".venv", "venv", "gui_output", "Mapperatorinator", "SOME", "__pycache__"}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+        rel_depth = len(Path(dirpath).relative_to(root).parts)
+        if rel_depth > 6:
+            dirnames[:] = []
+            continue
+        if "best_layout_t0.pt" in filenames:
+            return Path(dirpath) / "best_layout_t0.pt"
+    return default_p
+
+
+_auto_extract_weight_zips(ROOT_DIR)
+
 DIVA_RHYTHM_PROFILES = {
-    "全能高速版 v2_final（推荐，兼顾200BPM快歌与1/16连打）": ROOT_DIR / "diva_v32" / "checkpoints" / "rhythm_dual_v2_final" / "best_rhythm_v32",
-    "经典官方精修 v2_t0ft（适合中慢速传统SEGA曲风）": ROOT_DIR / "diva_v32" / "checkpoints" / "rhythm_dual_v2_t0ft" / "best_rhythm_v32",
+    "全能高速版 v2_final（推荐，兼顾200BPM快歌与1/16连打）": _find_rhythm_ckpt(ROOT_DIR, "rhythm_dual_v2_final"),
+    "经典官方精修 v2_t0ft（适合中慢速传统SEGA曲风）": _find_rhythm_ckpt(ROOT_DIR, "rhythm_dual_v2_t0ft"),
 }
 DIVA_SLIDE_MODES = {
     "经典无滑键（Extreme，最稳纯按键+多押+长条，推荐）": ("extreme", "off"),
@@ -89,7 +153,7 @@ DIVA_STEM_MODES = {
     "单人声模式（只喂纯人声，纯跟人声采音）": "vocal_only",
     "单无人声模式（只喂纯伴奏，纯采伴奏乐器）": "inst_only",
 }
-DIVA_LAYOUT_CKPT = ROOT_DIR / "diva_v32" / "checkpoints" / "layout_t0_v1" / "best_layout_t0.pt"
+DIVA_LAYOUT_CKPT = _find_layout_ckpt(ROOT_DIR)
 
 MAPPER_MODE_CHOICES = {
     "osu!taiko 太鼓模式（单轨咚咔，最贴合歌姬计划，推荐）": 1,

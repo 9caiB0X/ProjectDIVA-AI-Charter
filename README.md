@@ -48,7 +48,20 @@
 
 ---
 
-## 快速安装与启动
+## 新手 3 步极速上手（Windows，不用敲任何命令！）
+
+> 仅需电脑提前装好 [Python 3.10](https://www.python.org/downloads/release/python-31011/)（安装时勾选 `Add Python to PATH`）和 `FFmpeg`（终端运行 `winget install Gyan.FFmpeg` 一键装好）。
+
+1. **下载代码**：点击本页面右上角绿色 **`<> Code`** → **`Download ZIP`**，解压到任意英文路径（例如 `D:\ProjectDIVA-AI-Charter`）。
+2. **下载模型权重**：前往 **[Releases 页面](https://github.com/9caiB0X/ProjectDIVA-AI-Charter/releases)** 下载 **`DIVA_AI_weights_core.zip`**（864 MB），**直接把压缩包扔进刚才解压好的文件夹根目录即可**（不用自己手动解压，或者随便右键解压在里面也行，程序启动时会自动解压并防套娃自动找到权重！）。
+   *(可选：想切换「经典官方精修 v2_t0ft」档位，把 `DIVA_AI_weights_t0ft_optional.zip` 也直接扔进去就行。)*
+3. **一键安装 & 启动**：
+   - 首次使用：双击 **`1_一键安装环境.bat`**，等待全自动创建独立 `.venv` 并安装完依赖（约 3–5 分钟，不污染系统 Python）。
+   - 以后每次使用：直接双击 **`2_启动工作台.bat`**，浏览器会自动打开工作台界面！
+
+---
+
+## 开发者 / Conda 手动安装（进阶）
 
 ### 1. 克隆本仓库与 `Mapperatorinator`（用于加载 `osuT5` 基础模型定义）
 ```bash
@@ -70,25 +83,14 @@ pip install -r requirements.txt
 ```
 
 ### 3. 下载预训练模型权重
-前往本仓库的 **[Releases 页面](https://github.com/9caiB0X/ProjectDIVA-AI-Charter/releases)** 下载权重压缩包并解压到仓库根目录，确保目录结构如下：
-```text
-ProjectDIVA-AI-Charter/
-└── diva_v32/
-    └── checkpoints/
-        ├── rhythm_dual_v2_final/
-        │   └── best_rhythm_v32/          # Stage-1 主采音模型（必选）
-        ├── rhythm_dual_v2_t0ft/
-        │   └── best_rhythm_v32/          # Stage-1 经典SEGA精修版（可选）
-        └── layout_t0_v1/
-            └── best_layout_t0.pt         # Stage-2 SEGA官方T0排键模型（必选）
-```
+前往本仓库的 **[Releases 页面](https://github.com/9caiB0X/ProjectDIVA-AI-Charter/releases)** 下载 `DIVA_AI_weights_core.zip` 直接放入仓库根目录（启动时自动解压，也支持自行解压到 `diva_v32/checkpoints/`）。
 > 首次运行人声分离与纯文本歌词打轴时，`BS-Roformer` 和 `Whisper-small` 权重会自动下载并缓存到本地。
 
 ### 4. 启动可视化工作台
 ```bash
 python diva_pipeline_ui.py
 ```
-或在 Windows 下直接双击 `start_diva_gui.bat`，浏览器打开终端输出的本地地址（默认 `http://127.0.0.1:7861`）即可使用。
+或在 Windows 下直接双击 `2_启动工作台.bat`（或 `start_diva_gui.bat`），浏览器打开终端输出的本地地址（默认 `http://127.0.0.1:7861`）即可使用。
 
 #### 可选环境变量
 | 变量名 | 说明 |
