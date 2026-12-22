@@ -19,7 +19,7 @@ if not defined BASE_PY (
     if %errorlevel%==0 set "BASE_PY=python"
 )
 if not defined BASE_PY (
-    echo [ERROR] Python 3.10 not found! Please install Python 3.10 (check Add to PATH):
+    echo [ERROR] Python 3.10 not found! Please install Python 3.10 and check Add to PATH:
     echo         https://www.python.org/downloads/release/python-31011/
     pause
     exit /b 1
@@ -27,7 +27,7 @@ if not defined BASE_PY (
 echo [OK] Found Python: %BASE_PY%
 
 if not exist ".venv\Scripts\python.exe" (
-    echo [Step 1/4] Creating virtual environment .venv ...
+    echo [Step 1/4] Creating isolated virtual environment .venv ...
     %BASE_PY% -m venv .venv
     if errorlevel 1 (
         echo [ERROR] Failed to create .venv. Please make sure Python 3.10 is installed.
@@ -42,44 +42,39 @@ set "VENV_PY=%~dp0.venv\Scripts\python.exe"
 "%VENV_PY%" -m pip install --upgrade pip
 
 echo.
-echo [Step 2/4] Installing PyTorch CUDA 12.4 (skipped if already installed)...
-"%VENV_PY%" -c "import torch; assert torch.cuda.is_available()" >nul 2>&1
+echo [Step 2/4] Installing PyTorch + TorchVision + TorchAudio (CUDA 12.4)...
+"%VENV_PY%" -c "import torch, torchvision, torchaudio; assert torch.cuda.is_available()" >nul 2>&1
 if errorlevel 1 (
-    "%VENV_PY%" -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+    "%VENV_PY%" -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
     if errorlevel 1 (
-        echo [WARN] CUDA 12.4 wheel failed, falling back to default PyPI...
-        "%VENV_PY%" -m pip install torch torchaudio
+        echo [WARN] CUDA 12.4 wheel index failed, trying CUDA 12.1...
+        "%VENV_PY%" -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
     )
 ) else (
-    echo [OK] CUDA PyTorch is ready.
+    echo [OK] CUDA PyTorch + TorchVision + TorchAudio already ready.
 )
 
 echo.
-echo [Step 3/4] Installing requirements.txt ...
-"%VENV_PY%" -m pip install -r requirements.txt
+echo [Step 3/4] Installing all project dependencies from requirements.txt ...
+"%VENV_PY%" -m pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu124
 if errorlevel 1 (
-    echo [ERROR] pip install -r requirements.txt failed. Check network/proxy and retry.
+    echo [ERROR] pip install -r requirements.txt failed. Check your network/proxy and retry.
     pause
     exit /b 1
 )
 
 echo.
-echo [Step 4/4] Checking Mapperatorinator (osuT5) ...
-if not exist "osuT5\__init__.py" if not exist "Mapperatorinator\osuT5" (
-    where git >nul 2>&1
-    if %errorlevel%==0 (
-        git clone --depth 1 https://github.com/OliBomby/Mapperatorinator.git Mapperatorinator
-    ) else (
-        powershell -NoProfile -Command "Invoke-WebRequest -Uri 'https://github.com/OliBomby/Mapperatorinator/archive/refs/heads/main.zip' -OutFile 'mapper_tmp.zip'; Expand-Archive -Path 'mapper_tmp.zip' -DestinationPath '.' -Force; Move-Item 'Mapperatorinator-main' 'Mapperatorinator' -Force; Remove-Item 'mapper_tmp.zip' -Force"
-    )
-) else (
-    echo [OK] Built-in osuT5 package is ready.
+echo [Step 4/4] Verifying core imports, CUDA status, and FFmpeg ...
+"%VENV_PY%" -c "import gradio, torch, torchvision, torchaudio, transformers, soundfile, librosa, PIL, wannacri, audio_separator, stable_whisper, nnAudio, einops, hydra, omegaconf, pandas; print('[OK] All Python packages verified! Torch =', torch.__version__, 'CUDA =', torch.cuda.is_available())"
+if errorlevel 1 (
+    echo [ERROR] Package verification failed. Please check the error above.
+    pause
+    exit /b 1
 )
 
-echo.
 where ffmpeg >nul 2>&1
 if errorlevel 1 (
-    echo [TIP] ffmpeg not found in PATH. Install via PowerShell:
+    echo [TIP] ffmpeg not found in PATH! Install it via PowerShell:
     echo       winget install Gyan.FFmpeg
 ) else (
     echo [OK] FFmpeg is ready.
@@ -88,6 +83,7 @@ if errorlevel 1 (
 echo.
 echo ==================================================================
 echo   Setup Complete!
-echo   Drop DIVA_AI_weights_core.zip into this folder, then run 2_启动工作台.bat
+echo   1. Drop DIVA_AI_weights_core.zip into this folder (auto-extracted)
+echo   2. Double-click start_diva_gui.bat to launch!
 echo ==================================================================
 pause
