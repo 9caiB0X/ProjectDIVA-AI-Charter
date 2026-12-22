@@ -65,7 +65,7 @@ if errorlevel 1 (
 
 echo.
 echo [Step 4/4] Checking Mapperatorinator (osuT5) ...
-if not exist "Mapperatorinator\osuT5" (
+if not exist "osuT5\__init__.py" if not exist "Mapperatorinator\osuT5" (
     where git >nul 2>&1
     if %errorlevel%==0 (
         git clone --depth 1 https://github.com/OliBomby/Mapperatorinator.git Mapperatorinator
@@ -73,7 +73,7 @@ if not exist "Mapperatorinator\osuT5" (
         powershell -NoProfile -Command "Invoke-WebRequest -Uri 'https://github.com/OliBomby/Mapperatorinator/archive/refs/heads/main.zip' -OutFile 'mapper_tmp.zip'; Expand-Archive -Path 'mapper_tmp.zip' -DestinationPath '.' -Force; Move-Item 'Mapperatorinator-main' 'Mapperatorinator' -Force; Remove-Item 'mapper_tmp.zip' -Force"
     )
 ) else (
-    echo [OK] Mapperatorinator\osuT5 is ready.
+    echo [OK] Built-in osuT5 package is ready.
 )
 
 echo.

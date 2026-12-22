@@ -63,11 +63,10 @@
 
 ## 开发者 / Conda 手动安装（进阶）
 
-### 1. 克隆本仓库与 `Mapperatorinator`（用于加载 `osuT5` 基础模型定义）
+### 1. 克隆本仓库（已内置 MIT 许可的 `osuT5` 骨架代码，开箱即用）
 ```bash
 git clone https://github.com/9caiB0X/ProjectDIVA-AI-Charter.git
 cd ProjectDIVA-AI-Charter
-git clone https://github.com/OliBomby/Mapperatorinator.git
 ```
 
 ### 2. 创建 Python 3.10 环境并安装依赖

@@ -195,7 +195,7 @@ def main() -> int:
     parser.add_argument("--inst-min-votes", type=int, default=0, help="Instrumental-section vote threshold (0=auto, 2=high-recall everywhere)")
     parser.add_argument("--layout-temp", type=float, default=0.72)
     parser.add_argument("--pos-temp", type=float, default=0.55)
-    parser.add_argument("--chord-bias", type=float, default=0.70, help="Chord tension offset (+0.70 matches authentic SEGA ~7-9% chords)")
+    parser.add_argument("--chord-bias", type=float, default=0.70, help="Chord tension offset (+0.70 matches authentic SEGA ~7-9%% chords)")
     parser.add_argument("--slide-bias", type=float, default=-0.30, help="Slide frequency offset (-0.30 restrained SEGA punctuation)")
     parser.add_argument("--slide-mode", choices=["sega", "off"], default="sega", help="'sega' (clean punctuation + type=15/16 chains) or 'off' (classic no-slide)")
     parser.add_argument("--no-chains", action="store_true")
