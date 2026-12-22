@@ -55,8 +55,9 @@ if errorlevel 1 (
 )
 
 echo.
-echo [Step 3/4] Installing all project dependencies from requirements.txt ...
-"%VENV_PY%" -m pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu124
+echo [Step 3/4] Installing all project dependencies (locking CUDA PyTorch)...
+"%VENV_PY%" -c "import importlib.metadata as m; open('.venv\\torch_lock.txt','w').write('\n'.join(f'{p}=={m.version(p)}' for p in ('torch','torchvision','torchaudio')))"
+"%VENV_PY%" -m pip install -r requirements.txt -c ".venv\torch_lock.txt"
 if errorlevel 1 (
     echo [ERROR] pip install -r requirements.txt failed. Check your network/proxy and retry.
     pause
