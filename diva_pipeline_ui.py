@@ -345,6 +345,7 @@ def run_pipeline(
     diva_chord_bias: float,
     diva_slide_bias: float,
     diva_reuse_stage1: bool,
+    diva_auto_dual_diff: bool,
     diva_seed: int,
     diva_stem_mode_label: str,
     diva_custom_vocal_file,
@@ -463,6 +464,19 @@ def run_pipeline(
                         stem_mode_key = "custom_pair" if had_main_files else "vocal_only"
                     elif custom_inst_p is not None:
                         stem_mode_key = "mix_plus_inst" if had_main_files else "inst_only"
+
+                # Silent video pre-check before separation/inference
+                uses_custom_only = (
+                    (stem_mode_key == "custom_pair" and custom_voc_p is not None and custom_inst_p is not None)
+                    or (stem_mode_key == "vocal_only" and custom_voc_p is not None)
+                    or (stem_mode_key == "inst_only" and custom_inst_p is not None)
+                )
+                if not uses_custom_only and audio_path.suffix.lower() in VIDEO_EXTS:
+                    if diva_mod_builder.probe_media_has_audio(audio_path) is False:
+                        gr.Warning(f"{audio_path.name}：{diva_mod_builder.SILENT_VIDEO_MSG}")
+                        logs.append(f"\n[提示/跳过] {audio_path.name}：{diva_mod_builder.SILENT_VIDEO_MSG}")
+                        continue
+
                 diva_out_dir = out_root / "diva_ai_sega" / short_stem
                 reuse_tag = "复用一阶段(约15s极速重排)" if (diva_reuse_stage1 and (diva_out_dir / "stage1_hits.json").is_file()) else f"完整一+二阶段(分轨={stem_mode_key},投票={min_v}/{ens_n})"
                 logs.append(
@@ -490,6 +504,12 @@ def run_pipeline(
                     custom_vocal_path=custom_voc_p,
                     custom_inst_path=custom_inst_p,
                 )
+                if not preview_text and preview_path.is_file():
+                    all_lines = preview_path.read_text(encoding="utf-8").splitlines()
+                    preview_text = "\n".join(all_lines[:55])
+                    if len(all_lines) > 55:
+                        preview_text += f"\n... (共 {len(all_lines)} 行，完整内容请下载或打开 timeline_preview.txt)"
+
                 chart_downloads.extend([str(dsc_path), str(preview_path)])
                 if export_json and summary_path.is_file():
                     chart_downloads.append(str(summary_path))
@@ -498,15 +518,7 @@ def run_pipeline(
                 if cached_voc.is_file():
                     latest_vocals_path = str(cached_voc)
                     vocals_paths.append(str(cached_voc))
-                latest_artifact_state = {
-                    "song_name": audio_path.stem,
-                    "bpm": int(round(float(summary.get("detected_bpm", 0) or 0))),
-                    "source_path": str(audio_path.resolve()),
-                    "is_video": audio_path.suffix.lower() in VIDEO_EXTS,
-                    "diff": diff_key,
-                    "dsc_path": str(dsc_path.resolve()),
-                    "vocals_path": latest_vocals_path or "",
-                }
+
                 ov_info = summary.get("offvocal_info") or {}
                 ov_line = (
                     f"    Off-Vocal 对齐抠人声: {ov_info.get('method')} | 时差={ov_info.get('lag_ms')}ms | "
@@ -523,12 +535,57 @@ def run_pipeline(
                     f"(多押占比 {summary.get('chord_ratio_pct')}%) | 长条={summary.get('holds')} | 滑键={summary.get('slides')} | 链滑={summary.get('chain_slides')}\n"
                     f"    DSC: {dsc_path}"
                 )
-                if not preview_text and preview_path.is_file():
-                    all_lines = preview_path.read_text(encoding="utf-8").splitlines()
-                    preview_text = "\n".join(all_lines[:55])
-                    if len(all_lines) > 55:
-                        preview_text += f"\n... (共 {len(all_lines)} 行，完整内容请下载或打开 timeline_preview.txt)"
+
+                ext_dsc_for_state: Path | None = dsc_path if diff_key != "ex_extreme" else None
+                exex_dsc_for_state: Path | None = dsc_path if diff_key == "ex_extreme" else None
+                if diff_key == "ex_extreme" and bool(diva_auto_dual_diff):
+                    logs.append("  - [一键双难度] 正在复用一阶段拍点缓存 (~15s) 顺手补出普通 Extreme（无滑键）谱面，打包为标准双难度结构...")
+                    ext_dsc_path, _, _, ext_summary = run_diva_sega_pipeline(
+                        audio_path,
+                        out_dir=diva_out_dir,
+                        rhythm_ckpt=rhythm_ckpt,
+                        layout_ckpt=DIVA_LAYOUT_CKPT,
+                        diff="extreme",
+                        slide_mode="off",
+                        ensemble=ens_n,
+                        min_votes=min_v,
+                        inst_min_votes=inst_v,
+                        chord_bias=float(diva_chord_bias),
+                        slide_bias=float(diva_slide_bias),
+                        reuse_stage1=True,
+                        seed=int(diva_seed),
+                        manual_bpm=manual_bpm,
+                        manual_offset=manual_offset,
+                        flying_time_ms=int(flying_time_ms),
+                        stem_mode=stem_mode_key,
+                        custom_vocal_path=custom_voc_p,
+                        custom_inst_path=custom_inst_p,
+                    )
+                    ext_dsc_for_state = ext_dsc_path
+                    if str(ext_dsc_path) not in chart_downloads:
+                        chart_downloads.insert(0, str(ext_dsc_path))
+                    logs.append(
+                        f"  - [一键双难度] 普通 Extreme 补出完成 ({ext_summary.get('stage2_time_s', ext_summary.get('total_time_s', 0))}s)! "
+                        f"音符={ext_summary.get('exported_dsc_targets')} | 双押={ext_summary.get('double_chords')} | 长条={ext_summary.get('holds')}\n"
+                        f"    Extreme DSC: {ext_dsc_path}"
+                    )
+
+                latest_artifact_state = {
+                    "song_name": audio_path.stem,
+                    "bpm": int(round(float(summary.get("detected_bpm", 0) or 0))),
+                    "source_path": str(audio_path.resolve()),
+                    "is_video": audio_path.suffix.lower() in VIDEO_EXTS,
+                    "diff": "dual" if (ext_dsc_for_state and exex_dsc_for_state) else diff_key,
+                    "dsc_path": str(dsc_path.resolve()),
+                    "extreme_dsc_path": str(ext_dsc_for_state.resolve()) if ext_dsc_for_state else "",
+                    "ex_extreme_dsc_path": str(exex_dsc_for_state.resolve()) if exex_dsc_for_state else "",
+                    "vocals_path": latest_vocals_path or "",
+                }
             elif audio_mode == MODE_MAPPERATORINATOR:
+                if audio_path.suffix.lower() in VIDEO_EXTS and diva_mod_builder.probe_media_has_audio(audio_path) is False:
+                    gr.Warning(f"{audio_path.name}：{diva_mod_builder.SILENT_VIDEO_MSG}")
+                    logs.append(f"\n[提示/跳过] {audio_path.name}：{diva_mod_builder.SILENT_VIDEO_MSG}")
+                    continue
                 gm_id = MAPPER_MODE_CHOICES.get(mapper_gamemode_label, 1)
                 v32_out_dir = out_root / "mapperatorinator_v32" / short_stem
                 logs.append(
@@ -575,6 +632,10 @@ def run_pipeline(
                     if len(all_lines) > 55:
                         preview_text += f"\n... (共 {len(all_lines)} 行，完整内容请下载或打开 timeline_preview.txt)"
             else:
+                if audio_path.suffix.lower() in VIDEO_EXTS and diva_mod_builder.probe_media_has_audio(audio_path) is False:
+                    gr.Warning(f"{audio_path.name}：{diva_mod_builder.SILENT_VIDEO_MSG}")
+                    logs.append(f"\n[提示/跳过] {audio_path.name}：{diva_mod_builder.SILENT_VIDEO_MSG}")
+                    continue
                 sep_dir = out_root / "separated"
                 sep_dir.mkdir(parents=True, exist_ok=True)
                 logs.append(
@@ -791,16 +852,19 @@ def load_latest_to_mod_tab(state: dict | None):
     is_vid = bool(state.get("is_video", False))
     dsc = str(state.get("dsc_path", ""))
     diff = str(state.get("diff", "extreme"))
+    ext_dsc = str(state.get("extreme_dsc_path", "")) or (dsc if diff != "ex_extreme" else "")
+    exex_dsc = str(state.get("ex_extreme_dsc_path", "")) or (dsc if diff == "ex_extreme" else "")
     title = str(state.get("song_name", ""))
     bpm_val = str(state.get("bpm", "")) if state.get("bpm") else ""
+    diff_desc = "Extreme + EX-Extreme 标准双难度" if (ext_dsc and exex_dsc) else diff
     return (
         src if is_vid else "",
         "" if is_vid else src,
-        dsc if diff != "ex_extreme" else "",
-        dsc if diff == "ex_extreme" else "",
+        ext_dsc,
+        exex_dsc,
         title,
         bpm_val,
-        f"已自动载入刚生成的素材：{title} ({diff})，如还有 MV 视频或修好的 .dsc 可直接拖入覆盖。",
+        f"已自动载入刚生成的素材：{title} ({diff_desc})，如还有 MV 视频或修好的 .dsc 可直接拖入覆盖。",
     )
 
 
@@ -916,6 +980,9 @@ def align_lyrics_ui(
     a_src = _pick(audio_file, audio_path_txt) or _pick(video_file, video_path_txt)
     if a_src is None:
         return lyrics_text or "", "请先在上方拖入 MV 视频或音频文件（或点「载入刚才 AI 生成的最新谱面与素材」），再执行 AI 自动打轴。"
+    if a_src.suffix.lower() in VIDEO_EXTS and diva_mod_builder.probe_media_has_audio(a_src) is False:
+        gr.Warning(diva_mod_builder.SILENT_VIDEO_MSG)
+        return lyrics_text or "", f"无法自动打轴：{diva_mod_builder.SILENT_VIDEO_MSG}"
 
     lyr_p = _pick(lyrics_file)
     raw_lyr = _read_text_auto_encoding(lyr_p) if lyr_p is not None else (lyrics_text or "")
@@ -999,6 +1066,14 @@ def run_mod_packager_ui(
     exex_p = _pick(exex_dsc_file, exex_dsc_txt)
     lyr_path = _pick(lyrics_file)
 
+    if ext_p is None and exex_p is None:
+        return "请先拖入（或载入）至少一个 .dsc 谱面文件（Extreme 或 EX-Extreme）。", "", None
+    if v_path is None and a_path is None:
+        return "请先拖入（或载入）MV 视频文件或音乐文件。", "", None
+    if v_path is not None and a_path is None and diva_mod_builder.probe_media_has_audio(v_path) is False:
+        gr.Warning(diva_mod_builder.SILENT_VIDEO_MSG)
+        return f"无法打包 Mod：{diva_mod_builder.SILENT_VIDEO_MSG}", "", None
+
     lyr_offset = float(lyrics_offset_str.strip()) if (lyrics_offset_str and lyrics_offset_str.strip()) else 0.0
     pasted_lyr = lyrics_text or ""
     file_lyr = _read_text_auto_encoding(lyr_path) if lyr_path is not None else ""
@@ -1026,11 +1101,6 @@ def run_mod_packager_ui(
                 )
         else:
             eff_lyrics = ""
-
-    if ext_p is None and exex_p is None:
-        return "请先拖入（或载入）至少一个 .dsc 谱面文件（Extreme 或 EX-Extreme）。", "", None
-    if v_path is None and a_path is None:
-        return "请先拖入（或载入）MV 视频文件或音乐文件。", "", None
 
     eff_title = (song_name or "").strip()
     if not eff_title:
@@ -1084,6 +1154,13 @@ def run_mod_packager_ui(
             hf.write(f"[{stamp}] ERROR | {eff_title} | {exc}\n{err_tb}\n")
         return f"打包 Mod 失败：{exc}\n\n详细报错已写入 {hist_log}", "", None
 
+    auto_ext_note = ""
+    if res.get("auto_extreme_source"):
+        src_tag = str(res["auto_extreme_source"])
+        if src_tag.startswith("sibling:"):
+            auto_ext_note = f"（已自动配对同目录普通 Extreme：{src_tag[8:]}，写入标准双难度 index 0 + index 1）"
+        else:
+            auto_ext_note = "（已自动补齐 index 0 Extreme + index 1 EX-Extreme 标准双难度结构，避免单 EX 缺项）"
     lines = [
         f"=== Mega Mix+ Mod 合成完成（总耗时 {res['total_time_s']}s：OGG {res['ogg_time_s']}s / USM {res['usm_time_s']}s / 封面 {res['cover_time_s']}s）===",
         f"分配 PV ID : {res['pv_tag']}（已自动避开现有 {res['occupied_scanned']} 个已占用 ID）",
@@ -1094,7 +1171,7 @@ def run_mod_packager_ui(
         f"视频 (USM) : {res['movie_usm'] or '未提供视频（仅音频）'}" + (f" ({res['usm_size_mb']} MB, 上限={'不封顶' if maxrate_mbps == 0 else f'{maxrate_mbps}M'})" if res["movie_usm"] else ""),
         f"封面 (2D)  : {res['pvtmb_farc'] or '未生成'} (选歌列表缩略图 + 曲绘背景已写入 mod_spr_db.bin)",
         f"歌词字幕   : {'已注入 ' + str(res['lyric_lines']) + ' 句游玩字幕（写入 mod_pv_db + DSC 0x18' + (f'；自动打轴已存 {auto_aligned_lrc_path.name}' if auto_aligned_lrc_path else '') + '）' if res.get('lyric_lines') else '未提供歌词'}",
-        f"谱面 (DSC) : {', '.join(res['dsc_files'])}",
+        f"谱面 (DSC) : {', '.join(res['dsc_files'])} {auto_ext_note}".rstrip(),
         f"数据库     : {res['mod_pv_db']}",
         f"配置       : {res['config_toml']}",
         "",
@@ -1515,6 +1592,10 @@ def build_ui() -> gr.Blocks:
                                         label="复用上次采音（同曲调多押 / 开关滑键 / 换种子，15秒极速重排）",
                                         value=False,
                                     )
+                                    diva_auto_dual_diff = gr.Checkbox(
+                                        label="选 EX-Extreme 时顺手补出普通 Extreme（复用拍点 ~15s，标准双难度）",
+                                        value=True,
+                                    )
                                     diva_seed = gr.Number(value=42, precision=0, label="排键随机种子")
 
                                 with gr.Accordion("高级分轨辅助（可选：原曲+官方Off-Vocal抵消 / 单人声 / 单无人声 / 双轨，默认自动识别）", open=False):
@@ -1827,6 +1908,7 @@ def build_ui() -> gr.Blocks:
                 diva_chord_bias,
                 diva_slide_bias,
                 diva_reuse_stage1,
+                diva_auto_dual_diff,
                 diva_seed,
                 diva_stem_mode_label,
                 diva_custom_vocal_file,

@@ -14,12 +14,15 @@ set "BASE_ARGS="
 
 call :try_py py -3.10
 call :try_py py -3.11
+call :try_py py -3.12
 call :try_py py -3
 for /f "delims=" %%P in ('where python 2^>nul') do call :try_py "%%P"
 call :try_py "%LOCALAPPDATA%\Programs\Python\Python310\python.exe"
 call :try_py "%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
+call :try_py "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
 call :try_py "C:\Python310\python.exe"
 call :try_py "C:\Python311\python.exe"
+call :try_py "C:\Python312\python.exe"
 call :try_py "%USERPROFILE%\anaconda3\envs\mapperatorinator\python.exe"
 call :try_py "%USERPROFILE%\anaconda3\python.exe"
 call :try_py "%USERPROFILE%\miniconda3\python.exe"
@@ -27,7 +30,7 @@ call :try_py "C:\ProgramData\anaconda3\python.exe"
 call :try_py "C:\ProgramData\miniconda3\python.exe"
 
 if not defined BASE_PY (
-    echo [ERROR] Python 3.10+ not found. Please install Python 3.10 and check Add to PATH:
+    echo [ERROR] Python 3.10-3.12 not found. Please install Python 3.10/3.11/3.12 and check Add to PATH:
     echo         https://www.python.org/downloads/release/python-31011/
     pause
     exit /b 1
@@ -39,7 +42,7 @@ if not exist ".venv\Scripts\python.exe" (
     echo [Step 1/4] Creating isolated virtual environment .venv ...
     "%BASE_PY%" %BASE_ARGS% -m venv .venv
     if errorlevel 1 (
-        echo [ERROR] Failed to create .venv. Please make sure Python 3.10 is installed cleanly.
+        echo [ERROR] Failed to create .venv. Please make sure Python 3.10-3.12 is installed cleanly.
         pause
         exit /b 1
     )
@@ -51,7 +54,14 @@ set "VENV_PY=%~dp0.venv\Scripts\python.exe"
 "%VENV_PY%" -m pip install --upgrade pip
 
 echo.
-echo [Step 2/4] Installing PyTorch + TorchVision + TorchAudio (CUDA 12.4)...
+echo [Step 2/4] Detecting NVIDIA GPU architecture for PyTorch CUDA ...
+set "TORCH_CUDA_TAG=cu124"
+"%VENV_PY%" -c "import re, shutil, subprocess; smi=shutil.which('nvidia-smi'); lines=[]; q=lambda f: [ln.strip() for ln in (subprocess.run([smi,f,'--format=csv,noheader'],capture_output=True,text=True).stdout or '').splitlines() if ln.strip() and 'not a valid' not in ln.lower() and 'failed' not in ln.lower()] if smi else []; lines=q('--query-gpu=name,compute_cap') or q('--query-gpu=name'); info='; '.join(lines) if lines else 'No NVIDIA GPU detected (defaulting to cu124)'; is_50=any(bool(re.search(r'RTX\s*50|Blackwell', ln, re.I)) or (len(ln.split(','))>=2 and bool(re.match(r'^\s*\d+(\.\d+)?\s*$', ln.split(',')[-1])) and float(ln.split(',')[-1])>=12.0) for ln in lines); tag='cu128' if is_50 else 'cu124'; open('.venv\\cuda_tag.txt','w',encoding='ascii').write(tag); print(f'[GPU] Detected: {info} -> PyTorch CUDA channel: {tag}')"
+if exist ".venv\cuda_tag.txt" set /p TORCH_CUDA_TAG=<".venv\cuda_tag.txt"
+if /i "%TORCH_CUDA_TAG%"=="cu128" goto :install_cu128
+
+:install_cu124
+echo [Step 2/4] Checking / Installing PyTorch + TorchVision + TorchAudio (CUDA 12.4)...
 "%VENV_PY%" -c "import torch, torchvision, torchaudio; assert torch.cuda.is_available()" >nul 2>&1
 if errorlevel 1 (
     "%VENV_PY%" -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
@@ -62,7 +72,24 @@ if errorlevel 1 (
 ) else (
     echo [OK] CUDA PyTorch + TorchVision + TorchAudio already ready.
 )
+goto :step3_deps
 
+:install_cu128
+echo [Step 2/4] RTX 50-series / sm_120+ detected! Checking / Installing PyTorch (CUDA 12.8)...
+"%VENV_PY%" -c "import torch, torchvision, torchaudio; assert torch.cuda.is_available(); archs=torch.cuda.get_arch_list(); assert any('sm_120' in a for a in archs)" >nul 2>&1
+if errorlevel 1 (
+    echo [INFO] Installing CUDA 12.8 PyTorch wheels for RTX 50-series sm_120 support...
+    "%VENV_PY%" -m pip uninstall -y torch torchvision torchaudio >nul 2>&1
+    "%VENV_PY%" -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+    if errorlevel 1 (
+        echo [WARN] Stable cu128 wheel index failed, trying PyTorch nightly cu128...
+        "%VENV_PY%" -m pip install --pre torch torchvision torchaudio --index-url https://download.pytorch.org/whl/nightly/cu128
+    )
+) else (
+    echo [OK] CUDA 12.8 PyTorch with sm_120 support already ready.
+)
+
+:step3_deps
 echo.
 echo [Step 3/4] Installing all project dependencies (locking CUDA PyTorch)...
 "%VENV_PY%" -c "import importlib.metadata as m; open('.venv\\torch_lock.txt','w').write('\n'.join(f'{p}=={m.version(p)}' for p in ('torch','torchvision','torchaudio')))"
@@ -74,10 +101,10 @@ if errorlevel 1 (
 )
 
 echo.
-echo [Step 4/4] Verifying core imports, CUDA status, and FFmpeg ...
-"%VENV_PY%" -c "import gradio, torch, torchvision, torchaudio, transformers, soundfile, librosa, PIL, wannacri, audio_separator, stable_whisper, nnAudio, einops, hydra, omegaconf, pandas; print('[OK] All Python packages verified! Torch =', torch.__version__, 'CUDA =', torch.cuda.is_available())"
+echo [Step 4/4] Running deep import self-check, CUDA arch check, and FFmpeg check ...
+"%VENV_PY%" -c "import sys; sys.path.insert(0, '.'); sys.path.insert(0, 'diva_v32'); import gradio, torch, torchvision, torchaudio, transformers, soundfile, librosa, PIL, wannacri, stable_whisper, nnAudio, einops, hydra, omegaconf, pandas, slider, onnxruntime, diva_mod_builder, infer_diva_full; from audio_separator.separator import Separator; print('[OK] Deep import self-check passed! Torch =', torch.__version__, 'CUDA =', torch.cuda.is_available(), 'GPU =', (torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'))"
 if errorlevel 1 (
-    echo [ERROR] Package verification failed. Please check the error above.
+    echo [ERROR] Deep package verification failed. Please check the error above.
     pause
     exit /b 1
 )
@@ -93,7 +120,7 @@ if errorlevel 1 (
 echo.
 echo ==================================================================
 echo   Setup Complete!
-echo   1. Drop DIVA_AI_weights_core.zip into this folder (auto-extracted)
+echo   1. Drop DIVA_AI_weights_core.zip (and optional t0ft zip) into this folder
 echo   2. Double-click start_diva_gui.bat to launch!
 echo ==================================================================
 pause

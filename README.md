@@ -43,20 +43,21 @@
 ## 环境要求
 
 - **操作系统**：Windows 10 / 11（推荐）或 Linux
-- **显卡**：NVIDIA GPU ≥ 8 GB 显存（实测 RTX 3060 Ti 8GB 全链路流畅运行）
-- **基础工具**：Python 3.10、`FFmpeg` / `FFprobe`（需加入系统 `PATH`）、`Git`
+- **显卡**：NVIDIA GPU ≥ 8 GB 显存（实测 RTX 3060 Ti 8GB 流畅运行；安装脚本自动识别 RTX 50 系 `sm_120` 显卡并切换 `cu128`）
+- **基础工具**：Python 3.10–3.12、`FFmpeg` / `FFprobe`（需加入系统 `PATH`）、`Git`
 
 ---
 
 ## 新手 3 步极速上手（Windows，不用敲任何命令！）
 
-> 仅需电脑提前装好 [Python 3.10](https://www.python.org/downloads/release/python-31011/)（安装时勾选 `Add Python to PATH`）和 `FFmpeg`（终端运行 `winget install Gyan.FFmpeg` 一键装好）。
+> 仅需电脑提前装好 [Python 3.10–3.12](https://www.python.org/downloads/release/python-31011/)（安装时勾选 `Add Python to PATH`）和 `FFmpeg`（终端运行 `winget install Gyan.FFmpeg` 一键装好）。
 
 1. **下载代码**：点击本页面右上角绿色 **`<> Code`** → **`Download ZIP`**，解压到任意英文路径（例如 `D:\ProjectDIVA-AI-Charter`）。
-2. **下载模型权重**：前往 **[Releases 页面](https://github.com/9caiB0X/ProjectDIVA-AI-Charter/releases)** 下载 **`DIVA_AI_weights_core.zip`**（864 MB），**直接把压缩包扔进刚才解压好的文件夹根目录即可**（不用自己手动解压，或者随便右键解压在里面也行，程序启动时会自动解压并防套娃自动找到权重！）。
-   *(可选：想切换「经典官方精修 v2_t0ft」档位，把 `DIVA_AI_weights_t0ft_optional.zip` 也直接扔进去就行。)*
+2. **下载模型权重**：前往 **[Releases 页面](https://github.com/9caiB0X/ProjectDIVA-AI-Charter/releases)** 下载权重包，**直接把压缩包扔进刚才解压好的文件夹根目录即可**（启动时会自动解压并防套娃自动找到权重）：
+   - 仅使用默认「全能高速版 v2_final」：下载 **`DIVA_AI_weights_core.zip`**（864 MB）；
+   - **完整权重包（含「经典官方精修 v2_t0ft」双底座）**：需同时下载 **`DIVA_AI_weights_core.zip`** 和 **`DIVA_AI_weights_t0ft_optional.zip`** 两个压缩包。
 3. **一键安装 & 启动**：
-   - 首次使用：双击 **`1_一键安装环境.bat`**，等待全自动创建独立 `.venv` 并安装完依赖（约 3–5 分钟，不污染系统 Python）。
+   - 首次使用：双击 **`1_一键安装环境.bat`**，脚本会自动检测显卡型号（RTX 50 系自动装 `cu128`，其他 N 卡装 `cu124`），创建独立 `.venv` 并完成深层导入自检（约 3–5 分钟，不污染系统 Python）。
    - 以后每次使用：直接双击 **`2_启动工作台.bat`**，浏览器会自动打开工作台界面！
 
 ---
@@ -74,8 +75,10 @@ cd ProjectDIVA-AI-Charter
 conda create -n diva-ai python=3.10 -y
 conda activate diva-ai
 
-# 按你的 CUDA 版本安装 PyTorch（示例为 CUDA 12.4）
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+# 按你的显卡架构安装 PyTorch（RTX 50 系 sm_120 请用 cu128；RTX 40/30/20 系用 cu124）
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
+# RTX 5070 / 5080 / 5090 请改用：
+# pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
 
 # 安装项目依赖
 pip install -r requirements.txt

@@ -141,11 +141,39 @@ def probe_media_duration_s(media_path: Path) -> float:
         return 180.0
 
 
+SILENT_VIDEO_MSG = "当前视频文件无音轨，请补充对应的音频文件（如 .ogg / .mp3 / .wav）后再试"
+
+
+def probe_media_has_audio(media_path: Path) -> bool | None:
+    """Return True if media_path contains at least one audio stream, False if none, None if ffprobe unavailable."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe or not media_path.is_file():
+        return None
+    res = subprocess.run(
+        [
+            ffprobe, "-v", "error",
+            "-select_streams", "a",
+            "-show_entries", "stream=index",
+            "-of", "csv=p=0",
+            str(media_path),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+    )
+    if res.returncode != 0:
+        return None
+    return bool(res.stdout.strip())
+
+
 def encode_song_ogg(src_media: Path, dst_ogg: Path) -> float:
     """Transcode any audio or video file's audio track to 44.1 kHz stereo OGG Vorbis."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("未找到 ffmpeg，请确认 ffmpeg 在系统 PATH 中。")
+    if probe_media_has_audio(src_media) is False:
+        raise RuntimeError(SILENT_VIDEO_MSG)
     dst_ogg.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         ffmpeg, "-y", "-v", "error",
@@ -569,7 +597,7 @@ def format_pv_db_block(
             lines.append(f"{p}.lyric_en.{l_idx:03d}={safe_l}")
     if has_movie:
         lines.extend([
-            f"{p}.movie_file_name=rom/movie/{p}.mp4",
+            f"{p}.movie_file_name=rom/movie/{p}.usm",
             f"{p}.movie_pv_type=ONLY",
             f"{p}.movie_surface=FRONT",
         ])
@@ -1140,21 +1168,42 @@ def build_megamix_mod(
     lyric_table, lyric_events = parse_lyrics_text(lyrics_text, offset_ms=lyrics_offset_ms)
 
     # 4) Patch DSC files (inject CHANGE_FIELD/MIKU_DISP/MOVIE_PLAY/MOVIE_DISP, OP_LYRIC 0x18 & PV_END!)
+    # Guard against non-standard standalone EX-Extreme (`difficulty.extreme.0.edition=1, length=1`):
+    # if only EX-Extreme is supplied, auto-pair a sibling `*_sega_extreme.dsc` if present,
+    # otherwise populate index 0 Extreme alongside index 1 EX-Extreme for standard dual-difficulty DB.
+    auto_extreme_source = ""
+    eff_extreme_dsc = extreme_dsc if (extreme_dsc is not None and extreme_dsc.is_file()) else None
+    eff_ex_extreme_dsc = ex_extreme_dsc if (ex_extreme_dsc is not None and ex_extreme_dsc.is_file()) else None
+    if eff_extreme_dsc is None and eff_ex_extreme_dsc is not None:
+        sibling_ext: Path | None = None
+        ex_name = eff_ex_extreme_dsc.name
+        if "_ex_extreme" in ex_name.lower():
+            cand_name = re.sub(r"_ex_extreme", "_extreme", ex_name, count=1, flags=re.I)
+            cand_p = eff_ex_extreme_dsc.parent / cand_name
+            if cand_p.is_file():
+                sibling_ext = cand_p
+        if sibling_ext is not None:
+            eff_extreme_dsc = sibling_ext
+            auto_extreme_source = f"sibling:{sibling_ext.name}"
+        else:
+            eff_extreme_dsc = eff_ex_extreme_dsc
+            auto_extreme_source = "fallback_copy"
+
     charts_meta: dict[str, tuple[str, str, bool, str]] = {}
     dsc_bpm = 0
     written_dscs: list[Path] = []
-    if extreme_dsc is not None and extreme_dsc.is_file():
+    if eff_extreme_dsc is not None:
         dst_ext = rom_dir / "script" / f"{p_tag}_extreme.dsc"
         info = patch_dsc_for_mod(
-            extreme_dsc, dst_ext, has_movie=has_movie, song_dur_s=song_dur_s, lyric_events=lyric_events
+            eff_extreme_dsc, dst_ext, has_movie=has_movie, song_dur_s=song_dur_s, lyric_events=lyric_events
         )
         dsc_bpm = dsc_bpm or info["detected_bpm"]
         charts_meta["extreme"] = (f"rom/script/{p_tag}_extreme.dsc", extreme_level, bool(info["has_slides"]), info["header"])
         written_dscs.append(dst_ext)
-    if ex_extreme_dsc is not None and ex_extreme_dsc.is_file():
+    if eff_ex_extreme_dsc is not None:
         dst_exex = rom_dir / "script" / f"{p_tag}_extreme_1.dsc"
         info = patch_dsc_for_mod(
-            ex_extreme_dsc, dst_exex, has_movie=has_movie, song_dur_s=song_dur_s, lyric_events=lyric_events
+            eff_ex_extreme_dsc, dst_exex, has_movie=has_movie, song_dur_s=song_dur_s, lyric_events=lyric_events
         )
         dsc_bpm = dsc_bpm or info["detected_bpm"]
         charts_meta["ex_extreme"] = (f"rom/script/{p_tag}_extreme_1.dsc", ex_extreme_level, bool(info["has_slides"]), info["header"])
@@ -1211,6 +1260,7 @@ def build_megamix_mod(
         "song_ogg": str(dst_ogg),
         "movie_usm": str(dst_usm) if dst_usm else "",
         "dsc_files": [str(p) for p in written_dscs],
+        "auto_extreme_source": auto_extreme_source,
         "cover_preview": cover_info.get("preview_png", ""),
         "pvtmb_farc": cover_info.get("pvtmb_farc", ""),
         "pv_farc": cover_info.get("pv_farc", ""),
