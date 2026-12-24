@@ -31,8 +31,17 @@ def _detect_infer_python() -> Path:
     env_p = os.environ.get("DIVA_INFER_PYTHON", "").strip()
     if env_p and Path(env_p).is_file():
         return Path(env_p)
-    # Check sibling conda env named 'mapperatorinator' if running inside another conda env
     cur = Path(sys.executable)
+    # Stay strictly inside project .venv or any self-contained env that already has inference deps
+    try:
+        if Path(sys.prefix).resolve() == (ROOT_DIR / ".venv").resolve():
+            return cur
+        import importlib.util
+        if importlib.util.find_spec("transformers") is not None and importlib.util.find_spec("nnAudio") is not None:
+            return cur
+    except Exception:
+        pass
+    # Split-env fallback: check sibling conda env named 'mapperatorinator'
     for parent in (cur.parent.parent, Path.home() / "anaconda3" / "envs", Path.home() / "miniconda3" / "envs"):
         cand = parent / "mapperatorinator" / ("python.exe" if os.name == "nt" else "bin/python")
         if cand.is_file():
@@ -453,6 +462,32 @@ def run_pipeline(
                     diva_rhythm_label,
                     next(iter(DIVA_RHYTHM_PROFILES.values())),
                 )
+                has_rhythm_weights = rhythm_ckpt.is_dir() and (
+                    (rhythm_ckpt / "model.safetensors").is_file() or (rhythm_ckpt / "pytorch_model.bin").is_file()
+                )
+                if not has_rhythm_weights:
+                    if "t0ft" in str(rhythm_ckpt).lower():
+                        miss_msg = (
+                            "当前选择的「经典官方精修 v2_t0ft」属于可选扩展权重，本地尚未安装。"
+                            "请从 GitHub Releases 下载 DIVA_AI_weights_t0ft_optional.zip 放入项目根目录后重启工作台，"
+                            "或在一阶段采音底座切换回「全能高速版 v2_final」。"
+                        )
+                    else:
+                        miss_msg = (
+                            f"未找到一阶段采音模型权重（{rhythm_ckpt}）。"
+                            "请从 GitHub Releases 下载 DIVA_AI_weights_core.zip 直接放入项目根目录后重启工作台。"
+                        )
+                    gr.Warning(miss_msg)
+                    logs.append(f"\n[缺少模型权重] {miss_msg}")
+                    continue
+                if not DIVA_LAYOUT_CKPT.is_file():
+                    miss_msg = (
+                        f"未找到二阶段排键模型权重（{DIVA_LAYOUT_CKPT}）。"
+                        "请从 GitHub Releases 下载 DIVA_AI_weights_core.zip 直接放入项目根目录后重启工作台。"
+                    )
+                    gr.Warning(miss_msg)
+                    logs.append(f"\n[缺少模型权重] {miss_msg}")
+                    continue
                 diff_key, slide_mode_key = DIVA_SLIDE_MODES.get(diva_slide_label, ("extreme", "off"))
                 ens_n, min_v, inst_v = DIVA_SENSITIVITY_MODES.get(diva_sensitivity_label, (5, 2, 3))
                 stem_mode_key = DIVA_STEM_MODES.get(diva_stem_mode_label, "auto")
@@ -2078,7 +2113,34 @@ def _auto_configure_network_env() -> None:
         )
 
 
+def _print_weights_status() -> None:
+    """Print concise model weight readiness on startup so missing core/optional zips are visible immediately."""
+    for label, p in DIVA_RHYTHM_PROFILES.items():
+        ok = p.is_dir() and ((p / "model.safetensors").is_file() or (p / "pytorch_model.bin").is_file())
+        tag = "v2_t0ft (optional)" if "t0ft" in str(p).lower() else "v2_final (core)"
+        if ok:
+            print(f"[Weights] OK      {tag}: {p}", flush=True)
+        elif "t0ft" in str(p).lower():
+            print(
+                f"[Weights] INFO    {tag} 未安装（不影响默认 v2_final 使用；如需切换该档位，请放入 DIVA_AI_weights_t0ft_optional.zip）",
+                flush=True,
+            )
+        else:
+            print(
+                f"[Weights] MISSING {tag}: 请从 GitHub Releases 下载 DIVA_AI_weights_core.zip 放入项目根目录！",
+                flush=True,
+            )
+    if DIVA_LAYOUT_CKPT.is_file():
+        print(f"[Weights] OK      layout_t0_v1 (core): {DIVA_LAYOUT_CKPT}", flush=True)
+    else:
+        print(
+            "[Weights] MISSING layout_t0_v1 (core): 请从 GitHub Releases 下载 DIVA_AI_weights_core.zip 放入项目根目录！",
+            flush=True,
+        )
+
+
 if __name__ == "__main__":
+    _print_weights_status()
     _auto_configure_network_env()
     port = find_available_port(7861)
     demo = build_ui()

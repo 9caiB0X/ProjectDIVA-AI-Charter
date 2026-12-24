@@ -236,12 +236,26 @@ class DualStemV32(nn.Module):
 
     @classmethod
     def load_checkpoint(cls, ckpt_dir: Path, device: torch.device, local_files_only: bool = True):
-        tok = Tokenizer.from_pretrained(str(ckpt_dir), local_files_only=local_files_only)
+        ckpt_path = Path(ckpt_dir)
+        has_weights = ckpt_path.is_dir() and (
+            (ckpt_path / "model.safetensors").is_file() or (ckpt_path / "pytorch_model.bin").is_file()
+        )
+        if not has_weights:
+            zip_hint = (
+                "DIVA_AI_weights_t0ft_optional.zip"
+                if "t0ft" in str(ckpt_path).lower()
+                else "DIVA_AI_weights_core.zip"
+            )
+            raise FileNotFoundError(
+                f"未找到一阶段采音模型权重：{ckpt_path}\n"
+                f"请前往 GitHub Releases 下载 {zip_hint} 并放入项目根目录（重启后会自动解压）。"
+            )
+        tok = Tokenizer.from_pretrained(str(ckpt_path), local_files_only=local_files_only)
         codec = RhythmV32Codec(tok)
-        base = Mapperatorinator.from_pretrained(str(ckpt_dir), local_files_only=local_files_only)
+        base = Mapperatorinator.from_pretrained(str(ckpt_path), local_files_only=local_files_only)
         model = cls(base, codec)
         for fname, mod in (("vocal_adapter.pt", model.vocal_adapter), ("drum_adapter.pt", model.drum_adapter)):
-            ap = ckpt_dir / fname
+            ap = ckpt_path / fname
             if ap.is_file():
                 try:
                     sd = torch.load(ap, map_location="cpu", weights_only=True)
