@@ -17,6 +17,7 @@ from pathlib import Path
 import gradio as gr
 
 import diva_mod_builder
+import diva_ui_i18n as i18n
 import extract_vocals
 import mapperatorinator_to_diva
 import osu_to_diva
@@ -51,33 +52,15 @@ def _detect_infer_python() -> Path:
 
 MAPPERATORINATOR_PYTHON = _detect_infer_python()
 
-MOD_PACK_MODES = {
-    "独立单曲 Mod 文件夹（一首歌一个 Mod，最清爽）": "standalone",
-    "追加到自制曲合集 Mod（多首歌合并进同一个 Mod，自动追加 mod_pv_db）": "append_pack",
-}
-MOD_VIDEO_BITRATES = {
-    "10 Mbps 封顶（画质零损、体积均衡，推荐）": 10,
-    "6 Mbps 封顶（体积更小、加载更快）": 6,
-    "不封顶（原生码率，高动态 MV 体积可能偏大）": 0,
-}
+MOD_PACK_MODES = i18n.build_bilingual_map(i18n.MOD_PACK_PAIRS)
+MOD_VIDEO_BITRATES = i18n.build_bilingual_map(i18n.MOD_BITRATE_PAIRS)
+LYRIC_ALIGN_LANGS = i18n.build_bilingual_map(i18n.LYRIC_LANG_PAIRS)
+LYRIC_ALIGN_MODELS = i18n.build_bilingual_map(i18n.LYRIC_MODEL_PAIRS)
 
-LYRIC_ALIGN_LANGS = {
-    "自动识别（推荐）": "auto",
-    "日语 (ja)": "ja",
-    "中文 (zh)": "zh",
-    "英语 (en)": "en",
-    "韩语 (ko)": "ko",
-}
-
-LYRIC_ALIGN_MODELS = {
-    "small（极速 ~5秒，推荐）": "small",
-    "medium（高精度，首次需下载 1.5GB）": "medium",
-}
-
-MODE_DIVA_SEGA = "DIVA-AI 专属二阶段制谱（双轨人声采音 + SEGA官方T0排键，最新默认推荐）"
-MODE_MAPPERATORINATOR = "Mapperatorinator V32 原版直出（备选）"
-MODE_SOME_MIDI = "BS-Roformer + SOME 歌声转MIDI直出（纯人声旋律路线）"
-MODE_SEPARATE_ONLY = "仅人声分离与伴奏提取（BS-Roformer + FFmpeg）"
+MODE_DIVA_SEGA = i18n.MODE_DIVA_SEGA
+MODE_MAPPERATORINATOR = i18n.MODE_MAPPERATORINATOR
+MODE_SOME_MIDI = i18n.MODE_SOME_MIDI
+MODE_SEPARATE_ONLY = i18n.MODE_SEPARATE_ONLY
 
 def _auto_extract_weight_zips(root: Path) -> None:
     """If the user dropped DIVA_AI_weights_*.zip directly into the repo folder (without unzipping),
@@ -143,32 +126,16 @@ def _find_layout_ckpt(root: Path) -> Path:
 
 _auto_extract_weight_zips(ROOT_DIR)
 
-DIVA_RHYTHM_PROFILES = {
-    "全能高速版 v2_final（推荐，兼顾200BPM快歌与1/16连打）": _find_rhythm_ckpt(ROOT_DIR, "rhythm_dual_v2_final"),
-    "经典官方精修 v2_t0ft（适合中慢速传统SEGA曲风）": _find_rhythm_ckpt(ROOT_DIR, "rhythm_dual_v2_t0ft"),
-}
-DIVA_SLIDE_MODES = {
-    "经典无滑键（Extreme，最稳纯按键+多押+长条，推荐）": ("extreme", "off"),
-    "官方点缀滑键+链滑（EX-Extreme，含type=15/16链滑）": ("ex_extreme", "sega"),
-}
-DIVA_SENSITIVITY_MODES = {
-    "均衡（人声 2/5 票 + 纯伴奏 3/5 票，更干净）": (5, 2, 3),
-    "防漏音 / 高召回（全曲 2/7 票，补回边缘轻音，推荐修谱党）": (7, 2, 2),
-}
-DIVA_STEM_MODES = {
-    "自动（默认：原曲自动分人声；若下方拖入辅助轨则自动启用）": "auto",
-    "原曲 + 官方纯伴奏辅助（自动对齐抵消抠人声，推荐 V家 Off-Vocal）": "mix_plus_inst",
-    "原曲 + 手动人声 / 纯人声 + 纯伴奏双轨辅助（跳过分离，最高精度）": "custom_pair",
-    "单人声模式（只喂纯人声，纯跟人声采音）": "vocal_only",
-    "单无人声模式（只喂纯伴奏，纯采伴奏乐器）": "inst_only",
-}
+DIVA_RHYTHM_PROFILES = i18n.build_bilingual_map(
+    i18n.DIVA_RHYTHM_PAIRS,
+    value_fn=lambda folder: _find_rhythm_ckpt(ROOT_DIR, folder),
+)
+DIVA_SLIDE_MODES = i18n.build_bilingual_map(i18n.DIVA_SLIDE_PAIRS)
+DIVA_SENSITIVITY_MODES = i18n.build_bilingual_map(i18n.DIVA_SENSITIVITY_PAIRS)
+DIVA_STEM_MODES = i18n.build_bilingual_map(i18n.DIVA_STEM_PAIRS)
 DIVA_LAYOUT_CKPT = _find_layout_ckpt(ROOT_DIR)
 
-MAPPER_MODE_CHOICES = {
-    "osu!taiko 太鼓模式（单轨咚咔，最贴合歌姬计划，推荐）": 1,
-    "osu!standard 戳泡泡模式（自带 2D 屏幕轨迹）": 0,
-    "osu!mania 4K 模式": 3,
-}
+MAPPER_MODE_CHOICES = i18n.build_bilingual_map(i18n.MAPPER_MODE_PAIRS)
 
 
 def find_available_port(start_port: int = 7861, max_tries: int = 20) -> int:
@@ -190,6 +157,7 @@ def open_folder(folder_path: str) -> str:
 
 
 def inspect_uploaded_files(files: list | None, audio_mode: str = MODE_DIVA_SEGA) -> str:
+    audio_mode = i18n.resolve_audio_mode(audio_mode)
     if not files:
         return "等待拖入文件（支持 .mp3/.wav/.ogg/.flac/.mp4 音频 或 .osu/.osz 谱面，可同时拖入多个）"
     lines = []
@@ -399,6 +367,7 @@ def run_pipeline(
     stream_threshold: int,
     min_hold: int,
 ):
+    audio_mode = i18n.resolve_audio_mode(audio_mode)
     custom_voc_p = Path(diva_custom_vocal_file.name) if (diva_custom_vocal_file is not None and getattr(diva_custom_vocal_file, "name", None)) else None
     custom_inst_p = Path(diva_custom_inst_file.name) if (diva_custom_inst_file is not None and getattr(diva_custom_inst_file, "name", None)) else None
     had_main_files = bool(files)
@@ -1487,6 +1456,15 @@ body, .gradio-container {
     text-decoration: underline;
 }
 
+#diva-lang-switch {
+    max-width: 320px;
+    margin-left: auto !important;
+    margin-bottom: 6px !important;
+    background: rgba(15, 23, 42, 0.78) !important;
+    border: 1px solid rgba(57, 197, 187, 0.34) !important;
+    border-radius: 12px !important;
+    padding: 4px 10px !important;
+}
 footer {
     opacity: 0.45 !important;
 }
@@ -1552,203 +1530,212 @@ def build_ui() -> gr.Blocks:
         input_border_color="#334155",
     )
 
+    lang0 = i18n.DEFAULT_LANG
     with gr.Blocks(
-        title="DIVA AI 制谱工作台 · 双轨采音 + SEGA官方T0排键",
+        title="DIVA AI Auto-Charter & Mod Builder · 双轨采音 + SEGA T0",
         theme=theme,
         css=DIVA_CUSTOM_CSS,
     ) as demo:
-        gr.HTML(DIVA_HERO_HTML)
+        with gr.Row():
+            ui_lang = gr.Radio(
+                choices=[i18n.LANG_ZH, i18n.LANG_EN],
+                value=lang0,
+                label="🌐 语言 / Language",
+                interactive=True,
+                elem_id="diva-lang-switch",
+            )
+        hero_html = gr.HTML(i18n.HERO_HTML[lang0])
         latest_run_state = gr.State({})
 
         with gr.Tabs():
-            # ==================== TAB 1: AI 自动制谱 ====================
-            with gr.TabItem("AI 自动制谱（音频 / .osu → .dsc）"):
+            # ==================== TAB 1: AI 自动制谱 / AI Auto-Charter ====================
+            with gr.TabItem("AI 自动制谱 / AI Auto-Charter"):
                 with gr.Row(equal_height=False):
                     # Left Column: Dropzone, Mode, Output Dir, Primary Action
                     with gr.Column(scale=5, elem_classes=["diva-card"]):
                         drop_files = gr.File(
-                            label="拖入原曲音频（.mp3 / .wav / .ogg / .flac / .mp4）或 .osu / .osz 谱面",
+                            label=i18n.L("drop_files", lang0),
                             file_count="multiple",
                             type="file",
                             elem_id="diva-dropzone",
                         )
                         audio_mode = gr.Radio(
-                            choices=[MODE_DIVA_SEGA, MODE_MAPPERATORINATOR, MODE_SOME_MIDI, MODE_SEPARATE_ONLY],
-                            value=MODE_DIVA_SEGA,
-                            label="引擎模式",
+                            choices=i18n.choices_for(i18n.AUDIO_MODE_PAIRS, lang0),
+                            value=i18n.choices_for(i18n.AUDIO_MODE_PAIRS, lang0)[0],
+                            label=i18n.L("audio_mode", lang0),
                         )
                         detected_box = gr.Textbox(
-                            label="队列识别状态",
-                            value="等待拖入文件（支持多选批量出谱）",
+                            label=i18n.L("detected_box", lang0),
+                            value="等待拖入文件（支持多选批量出谱）" if lang0 == i18n.LANG_ZH else "Waiting for audio/MV or .osu/.osz files (multi-file supported)",
                             lines=3,
                             interactive=False,
                         )
                         with gr.Row():
                             out_dir_box = gr.Textbox(
-                                label="输出保存目录",
+                                label=i18n.L("out_dir_box", lang0),
                                 value=str(DEFAULT_OUT_DIR),
                                 scale=3,
                             )
-                            open_dir_btn = gr.Button("打开目录", scale=1, elem_id="diva-open-btn")
+                            open_dir_btn = gr.Button(i18n.L("open_dir_btn", lang0), scale=1, elem_id="diva-open-btn")
 
-                        run_btn = gr.Button("开始一键生成 DIVA .dsc 谱面", variant="primary", elem_id="diva-run-btn")
+                        run_btn = gr.Button(i18n.L("run_btn", lang0), variant="primary", elem_id="diva-run-btn")
 
                     # Right Column: Clean Tabbed Settings (Daily DIVA-AI vs Legacy Toolbox)
                     with gr.Column(scale=7, elem_classes=["diva-card"]):
                         with gr.Tabs():
-                            with gr.TabItem("DIVA-AI 专属制谱（推荐）"):
+                            with gr.TabItem("DIVA-AI 专属制谱 / DIVA-AI Charting"):
                                 with gr.Row():
                                     diva_rhythm_label = gr.Dropdown(
-                                        choices=list(DIVA_RHYTHM_PROFILES.keys()),
-                                        value=next(iter(DIVA_RHYTHM_PROFILES.keys())),
-                                        label="一阶段采音底座",
+                                        choices=i18n.choices_for(i18n.DIVA_RHYTHM_PAIRS, lang0),
+                                        value=i18n.choices_for(i18n.DIVA_RHYTHM_PAIRS, lang0)[0],
+                                        label=i18n.L("diva_rhythm_label", lang0),
                                     )
                                     diva_sensitivity_label = gr.Dropdown(
-                                        choices=list(DIVA_SENSITIVITY_MODES.keys()),
-                                        value=next(iter(DIVA_SENSITIVITY_MODES.keys())),
-                                        label="采音灵敏度（防漏音开关）",
+                                        choices=i18n.choices_for(i18n.DIVA_SENSITIVITY_PAIRS, lang0),
+                                        value=i18n.choices_for(i18n.DIVA_SENSITIVITY_PAIRS, lang0)[0],
+                                        label=i18n.L("diva_sensitivity_label", lang0),
                                     )
                                 diva_slide_label = gr.Dropdown(
-                                    choices=list(DIVA_SLIDE_MODES.keys()),
-                                    value=next(iter(DIVA_SLIDE_MODES.keys())),
-                                    label="二阶段滑键模式",
+                                    choices=i18n.choices_for(i18n.DIVA_SLIDE_PAIRS, lang0),
+                                    value=i18n.choices_for(i18n.DIVA_SLIDE_PAIRS, lang0)[0],
+                                    label=i18n.L("diva_slide_label", lang0),
                                 )
                                 with gr.Row():
                                     diva_chord_bias = gr.Slider(
                                         -0.5, 1.5, value=0.70, step=0.05,
-                                        label="多押张力（0.0 偏轻 / 0.7 标准SEGA / 1.2 重多押）",
+                                        label=i18n.L("diva_chord_bias", lang0),
                                     )
                                     diva_slide_bias = gr.Slider(
                                         -1.0, 0.5, value=-0.35, step=0.05,
-                                        label="滑键密度（仅滑键模式生效，越低越克制）",
+                                        label=i18n.L("diva_slide_bias", lang0),
                                     )
                                 with gr.Row():
                                     diva_reuse_stage1 = gr.Checkbox(
-                                        label="复用上次采音（同曲调多押 / 开关滑键 / 换种子，15秒极速重排）",
+                                        label=i18n.L("diva_reuse_stage1", lang0),
                                         value=False,
                                     )
                                     diva_auto_dual_diff = gr.Checkbox(
-                                        label="选 EX-Extreme 时顺手补出普通 Extreme（复用拍点 ~15s，标准双难度）",
+                                        label=i18n.L("diva_auto_dual_diff", lang0),
                                         value=True,
                                     )
-                                    diva_seed = gr.Number(value=42, precision=0, label="排键随机种子")
+                                    diva_seed = gr.Number(value=42, precision=0, label=i18n.L("diva_seed", lang0))
 
-                                with gr.Accordion("高级分轨辅助（可选：原曲+官方Off-Vocal抵消 / 单人声 / 单无人声 / 双轨，默认自动识别）", open=False):
+                                with gr.Accordion(i18n.L("acc_stem", lang0), open=False) as acc_stem:
                                     diva_stem_mode_label = gr.Dropdown(
-                                        choices=list(DIVA_STEM_MODES.keys()),
-                                        value=next(iter(DIVA_STEM_MODES.keys())),
-                                        label="分轨输入模式",
+                                        choices=i18n.choices_for(i18n.DIVA_STEM_PAIRS, lang0),
+                                        value=i18n.choices_for(i18n.DIVA_STEM_PAIRS, lang0)[0],
+                                        label=i18n.L("diva_stem_mode_label", lang0),
                                     )
                                     with gr.Row():
                                         diva_custom_vocal_file = gr.File(
-                                            label="纯人声轨（可选，支持单人声模式或双轨辅助）",
+                                            label=i18n.L("diva_custom_vocal_file", lang0),
                                             file_count="single",
                                             type="file",
                                         )
                                         diva_custom_inst_file = gr.File(
-                                            label="纯伴奏 / 官方 Off-Vocal（可配左侧原曲自动对齐抠人声，或单独使用）",
+                                            label=i18n.L("diva_custom_inst_file", lang0),
                                             file_count="single",
                                             type="file",
                                         )
 
-                                with gr.Accordion("节拍与飞速微调（默认留空全自动识别，一般不用改）", open=False):
+                                with gr.Accordion(i18n.L("acc_tempo", lang0), open=False) as acc_tempo:
                                     with gr.Row():
-                                        manual_bpm_box = gr.Textbox(label="手动锁定 BPM", placeholder="留空自动识别")
-                                        global_offset_box = gr.Textbox(label="手动全局偏移 (ms)", placeholder="留空自动校准")
+                                        manual_bpm_box = gr.Textbox(label=i18n.L("manual_bpm_box", lang0), placeholder=i18n.L("manual_bpm_ph", lang0))
+                                        global_offset_box = gr.Textbox(label=i18n.L("global_offset_box", lang0), placeholder=i18n.L("global_offset_ph", lang0))
                                     with gr.Row():
                                         flying_time_ms = gr.Slider(
                                             200, 1500, value=1000, step=50,
-                                            label="飞入时间 TARGET_FLYING_TIME (ms，歌姬计划标准 1000)",
+                                            label=i18n.L("flying_time_ms", lang0),
                                         )
-                                        export_json = gr.Checkbox(label="同时导出 .json 统计", value=True)
+                                        export_json = gr.Checkbox(label=i18n.L("export_json", lang0), value=True)
                                     with gr.Row():
-                                        bpm_min_box = gr.Number(value=85, label="BPM 下限")
-                                        bpm_max_box = gr.Number(value=195, label="BPM 上限")
-                                        subdivision_box = gr.Dropdown(choices=[4, 2, 8], value=4, label="分音精度")
-                                        center_only = gr.Checkbox(label="居中排布(仅旧模式)", value=False)
+                                        bpm_min_box = gr.Number(value=85, label=i18n.L("bpm_min_box", lang0))
+                                        bpm_max_box = gr.Number(value=195, label=i18n.L("bpm_max_box", lang0))
+                                        subdivision_box = gr.Dropdown(choices=[4, 2, 8], value=4, label=i18n.L("subdivision_box", lang0))
+                                        center_only = gr.Checkbox(label=i18n.L("center_only", lang0), value=False)
 
-                            with gr.TabItem("进阶工具箱（原版 V32 / SOME / .osu 转换）"):
-                                with gr.Accordion("Mapperatorinator V32 原版制谱参数", open=False):
+                            with gr.TabItem("进阶工具箱 / Legacy Toolbox"):
+                                with gr.Accordion(i18n.L("acc_mapper", lang0), open=False) as acc_mapper:
                                     mapper_gamemode_label = gr.Dropdown(
-                                        choices=list(MAPPER_MODE_CHOICES.keys()),
-                                        value="osu!taiko 太鼓模式（单轨咚咔，最贴合歌姬计划，推荐）",
-                                        label="生成模式",
+                                        choices=i18n.choices_for(i18n.MAPPER_MODE_PAIRS, lang0),
+                                        value=i18n.choices_for(i18n.MAPPER_MODE_PAIRS, lang0)[0],
+                                        label=i18n.L("mapper_gamemode_label", lang0),
                                     )
                                     with gr.Row():
                                         mapper_difficulty = gr.Slider(
-                                            2.0, 7.0, value=4.2, step=0.1, label="目标星级难度"
+                                            2.0, 7.0, value=4.2, step=0.1, label=i18n.L("mapper_difficulty", lang0)
                                         )
-                                        mapper_year = gr.Slider(2015, 2024, value=2023, step=1, label="编谱年代风格")
+                                        mapper_year = gr.Slider(2015, 2024, value=2023, step=1, label=i18n.L("mapper_year", lang0))
                                     with gr.Row():
-                                        mapper_super_timing = gr.Checkbox(label="启用 Super Timing 20轮定拍", value=True)
-                                        mapper_auto_align = gr.Checkbox(label="自动补偿解码偏移", value=True)
-                                        mapper_seed = gr.Number(value=42, precision=0, label="随机种子")
+                                        mapper_super_timing = gr.Checkbox(label=i18n.L("mapper_super_timing", lang0), value=True)
+                                        mapper_auto_align = gr.Checkbox(label=i18n.L("mapper_auto_align", lang0), value=True)
+                                        mapper_seed = gr.Number(value=42, precision=0, label=i18n.L("mapper_seed", lang0))
 
-                                with gr.Accordion("SOME 歌声转MIDI / BS-Roformer 人声分离参数", open=False):
+                                with gr.Accordion(i18n.L("acc_some", lang0), open=False) as acc_some:
                                     sep_model = gr.Dropdown(
                                         choices=[extract_vocals.DEFAULT_MODEL, extract_vocals.ALT_MODEL],
                                         value=extract_vocals.DEFAULT_MODEL,
-                                        label="分离模型",
+                                        label=i18n.L("sep_model", lang0),
                                     )
                                     with gr.Row():
-                                        gate_threshold = gr.Slider(0.01, 0.12, value=0.04, step=0.01, label="噪声门限")
-                                        enable_clean = gr.Checkbox(label="FFmpeg 带通+Gate 清洗", value=True)
+                                        gate_threshold = gr.Slider(0.01, 0.12, value=0.04, step=0.01, label=i18n.L("gate_threshold", lang0))
+                                        enable_clean = gr.Checkbox(label=i18n.L("enable_clean", lang0), value=True)
                                     with gr.Row():
-                                        include_interludes = gr.Checkbox(label="间奏补齐伴奏鼓点", value=True)
-                                        melodic_layout = gr.Checkbox(label="按音高排布位置", value=True)
-                                        midi_quantize = gr.Checkbox(label="1/16 锁拍", value=True)
-                                        midi_alternate = gr.Checkbox(label=">4连打交替", value=True)
+                                        include_interludes = gr.Checkbox(label=i18n.L("include_interludes", lang0), value=True)
+                                        melodic_layout = gr.Checkbox(label=i18n.L("melodic_layout", lang0), value=True)
+                                        midi_quantize = gr.Checkbox(label=i18n.L("midi_quantize", lang0), value=True)
+                                        midi_alternate = gr.Checkbox(label=i18n.L("midi_alternate", lang0), value=True)
                                     with gr.Row():
-                                        min_vocal_note_ms = gr.Slider(30, 120, value=55, step=5, label="最短人声音符 (ms)")
-                                        interlude_delta = gr.Slider(0.04, 0.25, value=0.08, step=0.02, label="间奏灵敏度")
-                                        midi_min_hold = gr.Slider(250, 900, value=450, step=25, label="长条阈值 (ms)")
+                                        min_vocal_note_ms = gr.Slider(30, 120, value=55, step=5, label=i18n.L("min_vocal_note_ms", lang0))
+                                        interlude_delta = gr.Slider(0.04, 0.25, value=0.08, step=0.02, label=i18n.L("interlude_delta", lang0))
+                                        midi_min_hold = gr.Slider(250, 900, value=450, step=25, label=i18n.L("midi_min_hold", lang0))
 
-                                with gr.Accordion("直接拖入 .osu / .osz 转换参数", open=False):
+                                with gr.Accordion(i18n.L("acc_osu", lang0), open=False) as acc_osu:
                                     with gr.Row():
-                                        diff_filter = gr.Textbox(label=".osz 难度筛选", placeholder="留空默认首份")
-                                        convert_all_diffs = gr.Checkbox(label="转换全部难度", value=False)
+                                        diff_filter = gr.Textbox(label=i18n.L("diff_filter", lang0), placeholder=i18n.L("diff_filter_ph", lang0))
+                                        convert_all_diffs = gr.Checkbox(label=i18n.L("convert_all_diffs", lang0), value=False)
                                     with gr.Row():
-                                        osu_auto_align = gr.Checkbox(label="自动时移校准", value=True)
-                                        osu_prune_ghosts = gr.Checkbox(label="过滤空拍垫键", value=False)
-                                        no_chords = gr.Checkbox(label="过滤多押", value=True)
-                                        alternate_streams = gr.Checkbox(label="连打双键交替", value=True)
-                                        quantize_box = gr.Checkbox(label="1/16 吸附", value=False)
+                                        osu_auto_align = gr.Checkbox(label=i18n.L("osu_auto_align", lang0), value=True)
+                                        osu_prune_ghosts = gr.Checkbox(label=i18n.L("osu_prune_ghosts", lang0), value=False)
+                                        no_chords = gr.Checkbox(label=i18n.L("no_chords", lang0), value=True)
+                                        alternate_streams = gr.Checkbox(label=i18n.L("alternate_streams", lang0), value=True)
+                                        quantize_box = gr.Checkbox(label=i18n.L("quantize_box", lang0), value=False)
                                     with gr.Row():
-                                        chord_window = gr.Slider(0, 80, value=25, step=5, label="多押窗口 (ms)")
-                                        min_gap = gr.Slider(0, 200, value=0, step=5, label="碎音阈值 (0=自动)")
-                                        stream_threshold = gr.Slider(0, 400, value=0, step=10, label="连打阈值 (0=自动)")
-                                        min_hold = gr.Slider(100, 600, value=250, step=10, label="最短长条 (ms)")
+                                        chord_window = gr.Slider(0, 80, value=25, step=5, label=i18n.L("chord_window", lang0))
+                                        min_gap = gr.Slider(0, 200, value=0, step=5, label=i18n.L("min_gap", lang0))
+                                        stream_threshold = gr.Slider(0, 400, value=0, step=10, label=i18n.L("stream_threshold", lang0))
+                                        min_hold = gr.Slider(100, 600, value=250, step=10, label=i18n.L("min_hold", lang0))
 
                 # Bottom Output Dashboard
                 with gr.Group(elem_classes=["diva-card"]):
                     with gr.Tabs():
-                        with gr.TabItem("成谱产物与运行日志"):
+                        with gr.TabItem("成谱产物与运行日志 / Outputs & Logs"):
                             with gr.Row():
                                 with gr.Column(scale=6):
                                     status_log = gr.Textbox(
-                                        label="运行日志与谱面结构统计",
+                                        label=i18n.L("status_log", lang0),
                                         lines=9,
                                         interactive=False,
                                         elem_id="diva-log",
                                     )
                                 with gr.Column(scale=4):
                                     output_files = gr.File(
-                                        label="产物下载（.dsc / timeline_preview.txt / chart_summary.json）",
+                                        label=i18n.L("output_files", lang0),
                                         interactive=False,
                                     )
                             with gr.Row():
                                 vocals_audio = gr.Audio(
-                                    label="分离人声轨试听",
+                                    label=i18n.L("vocals_audio", lang0),
                                     type="filepath",
                                     interactive=False,
                                 )
                                 vocals_path_box = gr.Textbox(
-                                    label="缓存人声路径",
+                                    label=i18n.L("vocals_path_box", lang0),
                                     lines=2,
                                     interactive=False,
                                 )
 
-                        with gr.TabItem("时间轴预览（前 55 行）"):
+                        with gr.TabItem("时间轴预览 / Timeline Preview"):
                             preview_box = gr.Textbox(
                                 label="timeline_preview.txt",
                                 lines=18,
@@ -1757,154 +1744,154 @@ def build_ui() -> gr.Blocks:
                             )
 
             # ==================== TAB 2: 一键合成 Mega Mix+ Mod ====================
-            with gr.TabItem("一键合成 Mega Mix+ Mod（视频 + 音乐 + 谱面 → 游戏 mods）"):
+            with gr.TabItem("一键合成 Mod / One-Click Mod Builder"):
                 with gr.Row(equal_height=False):
                     with gr.Column(scale=5, elem_classes=["diva-card"]):
                         load_latest_btn = gr.Button(
-                            "载入刚才 AI 生成的最新谱面与素材",
+                            i18n.L("load_latest_btn", lang0),
                             elem_id="diva-load-latest-btn",
                         )
                         with gr.Row():
                             mod_video_file = gr.File(
-                                label="拖入 MV 视频（.mp4/.mkv/.webm，自动转 .usm 并可抽音轨）",
+                                label=i18n.L("mod_video_file", lang0),
                                 file_count="single",
                                 type="file",
                             )
                             mod_audio_file = gr.File(
-                                label="拖入独立音频（可选；留空自动抽视频音轨转 .ogg）",
+                                label=i18n.L("mod_audio_file", lang0),
                                 file_count="single",
                                 type="file",
                             )
                         with gr.Row():
                             mod_ext_dsc_file = gr.File(
-                                label="Extreme 谱面 (.dsc，推荐无滑键版)",
+                                label=i18n.L("mod_ext_dsc_file", lang0),
                                 file_count="single",
                                 type="file",
                             )
                             mod_exex_dsc_file = gr.File(
-                                label="EX-Extreme 谱面 (.dsc，可选滑键版)",
+                                label=i18n.L("mod_exex_dsc_file", lang0),
                                 file_count="single",
                                 type="file",
                             )
                         mod_cover_file = gr.File(
-                            label="自定义封面图（可选 .png/.jpg；留空自动从 MV 截取高清帧生成选歌缩略图 + 曲绘背景）",
+                            label=i18n.L("mod_cover_file", lang0),
                             file_count="single",
                             type="file",
                         )
-                        with gr.Accordion("游玩歌词字幕（支持 LRC / SRT / 纯文本 AI 自动打轴，支持双语两行）", open=False):
+                        with gr.Accordion(i18n.L("acc_lyrics", lang0), open=False) as acc_lyrics:
                             mod_lyrics_file = gr.File(
-                                label="上传歌词文件（支持 .lrc / .srt，也支持无时间轴的纯文本 .txt）",
+                                label=i18n.L("mod_lyrics_file", lang0),
                                 file_count="single",
                                 type="file",
                             )
                             mod_lyrics_text = gr.Textbox(
-                                label="或直接粘贴歌词（LRC / SRT 或纯文本；点下方按钮可一键 AI 打轴并实时预览）",
-                                placeholder="[00:12.34]第一句歌词\n[00:16.80]第二句歌词\n（也可以直接粘贴无时间轴的纯文本歌词）",
+                                label=i18n.L("mod_lyrics_text", lang0),
+                                placeholder=i18n.L("mod_lyrics_ph", lang0),
                                 lines=6,
                             )
                             with gr.Row():
                                 mod_align_lang = gr.Dropdown(
-                                    choices=list(LYRIC_ALIGN_LANGS.keys()),
-                                    value=next(iter(LYRIC_ALIGN_LANGS.keys())),
-                                    label="打轴语言",
+                                    choices=i18n.choices_for(i18n.LYRIC_LANG_PAIRS, lang0),
+                                    value=i18n.choices_for(i18n.LYRIC_LANG_PAIRS, lang0)[0],
+                                    label=i18n.L("mod_align_lang", lang0),
                                 )
                                 mod_align_model = gr.Dropdown(
-                                    choices=list(LYRIC_ALIGN_MODELS.keys()),
-                                    value=next(iter(LYRIC_ALIGN_MODELS.keys())),
-                                    label="对齐模型",
+                                    choices=i18n.choices_for(i18n.LYRIC_MODEL_PAIRS, lang0),
+                                    value=i18n.choices_for(i18n.LYRIC_MODEL_PAIRS, lang0)[0],
+                                    label=i18n.L("mod_align_model", lang0),
                                 )
                             with gr.Row():
                                 mod_align_btn = gr.Button(
-                                    "AI 自动打轴（纯文本歌词 → 生成带时间戳 LRC）",
+                                    i18n.L("mod_align_btn", lang0),
                                     elem_id="diva-scan-btn",
                                 )
                                 mod_auto_align_plain = gr.Checkbox(
-                                    label="塞入纯文本歌词时，打包自动触发 AI 打轴",
+                                    label=i18n.L("mod_auto_align_plain", lang0),
                                     value=True,
                                 )
                             mod_lyrics_offset = gr.Textbox(
-                                label="歌词整体时间微调 ms（留空 0；负数提前、正数延后，例：-300）",
+                                label=i18n.L("mod_lyrics_offset", lang0),
                                 placeholder="0",
                             )
-                        with gr.Accordion("或直接粘贴/查看已载入的本地文件路径", open=False):
-                            mod_video_path_txt = gr.Textbox(label="视频路径", placeholder="拖入文件或点击上方载入按钮自动填充")
-                            mod_audio_path_txt = gr.Textbox(label="音频路径", placeholder="留空则从视频自动提取音轨")
-                            mod_ext_dsc_txt = gr.Textbox(label="Extreme .dsc 路径")
-                            mod_exex_dsc_txt = gr.Textbox(label="EX-Extreme .dsc 路径")
+                        with gr.Accordion(i18n.L("acc_paths", lang0), open=False) as acc_paths:
+                            mod_video_path_txt = gr.Textbox(label=i18n.L("mod_video_path_txt", lang0), placeholder=i18n.L("mod_video_path_ph", lang0))
+                            mod_audio_path_txt = gr.Textbox(label=i18n.L("mod_audio_path_txt", lang0), placeholder=i18n.L("mod_audio_path_ph", lang0))
+                            mod_ext_dsc_txt = gr.Textbox(label=i18n.L("mod_ext_dsc_txt", lang0))
+                            mod_exex_dsc_txt = gr.Textbox(label=i18n.L("mod_exex_dsc_txt", lang0))
 
                     with gr.Column(scale=7, elem_classes=["diva-card"]):
                         with gr.Row():
-                            mod_song_name = gr.Textbox(label="曲名（游戏内显示）", placeholder="例：千本樱 / 留空自动取文件名")
-                            mod_song_name_en = gr.Textbox(label="英文 / 罗马音曲名（可选）", placeholder="留空与曲名一致")
+                            mod_song_name = gr.Textbox(label=i18n.L("mod_song_name", lang0), placeholder=i18n.L("mod_song_name_ph", lang0))
+                            mod_song_name_en = gr.Textbox(label=i18n.L("mod_song_name_en", lang0), placeholder=i18n.L("mod_song_name_en_ph", lang0))
                         with gr.Row():
-                            mod_author = gr.Textbox(label="谱师 / 作者名", value="DIVA-AI")
-                            mod_bpm = gr.Textbox(label="显示 BPM（留空自动从 .dsc 读取）", placeholder="自动")
+                            mod_author = gr.Textbox(label=i18n.L("mod_author", lang0), value="DIVA-AI")
+                            mod_bpm = gr.Textbox(label=i18n.L("mod_bpm", lang0), placeholder=i18n.L("mod_bpm_ph", lang0))
                             mod_ext_lv = gr.Dropdown(
                                 choices=diva_mod_builder.LEVEL_CHOICES,
                                 value="PV_LV_08_5",
-                                label="Extreme 星级",
+                                label=i18n.L("mod_ext_lv", lang0),
                             )
                             mod_exex_lv = gr.Dropdown(
                                 choices=diva_mod_builder.LEVEL_CHOICES,
                                 value="PV_LV_09_0",
-                                label="EX-Extreme 星级",
+                                label=i18n.L("mod_exex_lv", lang0),
                             )
 
                         mod_pack_mode = gr.Radio(
-                            choices=list(MOD_PACK_MODES.keys()),
-                            value=next(iter(MOD_PACK_MODES.keys())),
-                            label="打包模式（支持单曲独立 Mod / 合集持续追加）",
+                            choices=i18n.choices_for(i18n.MOD_PACK_PAIRS, lang0),
+                            value=i18n.choices_for(i18n.MOD_PACK_PAIRS, lang0)[0],
+                            label=i18n.L("mod_pack_mode", lang0),
                         )
                         with gr.Row():
                             mod_pack_folder = gr.Textbox(
-                                label="合集 Mod 文件夹名（仅追加模式生效）",
+                                label=i18n.L("mod_pack_folder", lang0),
                                 value="DIVA_AI_SongPack",
                             )
                             mod_manual_pv_id = gr.Textbox(
-                                label="手动指定 PV ID（强烈建议留空自动防冲突）",
-                                placeholder="自动分配 11001+ 无冲突安全编号",
+                                label=i18n.L("mod_manual_pv_id", lang0),
+                                placeholder=i18n.L("mod_manual_pv_id_ph", lang0),
                             )
 
                         with gr.Row():
                             mod_game_dir = gr.Textbox(
-                                label="Mega Mix+ 游戏 mods 目录（自动扫描所有已装 Mod 防止 PV ID 冲突）",
+                                label=i18n.L("mod_game_dir", lang0),
                                 value=str(diva_mod_builder.DEFAULT_MODS_DIR),
                                 scale=3,
                             )
-                            scan_id_btn = gr.Button("扫描空闲 PV ID", scale=1, elem_id="diva-scan-btn")
+                            scan_id_btn = gr.Button(i18n.L("scan_id_btn", lang0), scale=1, elem_id="diva-scan-btn")
 
                         with gr.Row():
                             mod_export_direct = gr.Checkbox(
-                                label="直接生成到游戏 mods 目录（立即可玩；取消则导出到 gui_output/mods_out）",
+                                label=i18n.L("mod_export_direct", lang0),
                                 value=True,
                             )
                             mod_gen_cover = gr.Checkbox(
-                                label="自动生成游戏封面（选歌缩略图 + 曲绘 + 背景）",
+                                label=i18n.L("mod_gen_cover", lang0),
                                 value=True,
                             )
-                        with gr.Accordion("封面截帧 & 视频转码参数（Criware VP9 .usm）", open=False):
+                        with gr.Accordion(i18n.L("acc_video", lang0), open=False) as acc_video:
                             with gr.Row():
                                 mod_cover_time = gr.Textbox(
-                                    label="MV 自动截帧秒数（留空智能挑副歌亮帧）",
-                                    placeholder="留空自动选亮帧，例如填 35",
+                                    label=i18n.L("mod_cover_time", lang0),
+                                    placeholder=i18n.L("mod_cover_time_ph", lang0),
                                 )
                                 mod_video_res = gr.Dropdown(
-                                    choices=["1080p（清晰，推荐）", "720p（转码更快、体积更小）"],
-                                    value="1080p（清晰，推荐）",
-                                    label="最大分辨率",
+                                    choices=i18n.choices_for(i18n.MOD_RES_PAIRS, lang0),
+                                    value=i18n.choices_for(i18n.MOD_RES_PAIRS, lang0)[0],
+                                    label=i18n.L("mod_video_res", lang0),
                                 )
                                 mod_video_bitrate = gr.Dropdown(
-                                    choices=list(MOD_VIDEO_BITRATES.keys()),
-                                    value=next(iter(MOD_VIDEO_BITRATES.keys())),
-                                    label="视频码率上限（防高动态 MV 体积虚胖）",
+                                    choices=i18n.choices_for(i18n.MOD_BITRATE_PAIRS, lang0),
+                                    value=i18n.choices_for(i18n.MOD_BITRATE_PAIRS, lang0)[0],
+                                    label=i18n.L("mod_video_bitrate", lang0),
                                 )
                                 mod_video_crf = gr.Slider(
                                     20, 34, value=28, step=1,
-                                    label="VP9 画质 CRF（24高清 / 28均衡 / 32小体积）",
+                                    label=i18n.L("mod_video_crf", lang0),
                                 )
 
                         mod_build_btn = gr.Button(
-                            "一键合成 Mega Mix+ Mod（自动转 .usm + .ogg + 生成封面 + 写 mod_pv_db）",
+                            i18n.L("mod_build_btn", lang0),
                             variant="primary",
                             elem_id="diva-mod-btn",
                         )
@@ -1912,7 +1899,7 @@ def build_ui() -> gr.Blocks:
                 with gr.Group(elem_classes=["diva-card"]):
                     with gr.Row():
                         mod_status_log = gr.Textbox(
-                            label="Mod 合成日志与 PV ID 冲突检测报告",
+                            label=i18n.L("mod_status_log", lang0),
                             lines=10,
                             interactive=False,
                             elem_id="diva-log",
@@ -1920,13 +1907,13 @@ def build_ui() -> gr.Blocks:
                         )
                         with gr.Column(scale=3):
                             mod_cover_preview = gr.Image(
-                                label="已生成封面预览（选歌缩略图 / 曲绘）",
+                                label=i18n.L("mod_cover_preview", lang0),
                                 type="filepath",
                                 interactive=False,
                             )
                         with gr.Column(scale=2):
-                            mod_out_folder_box = gr.Textbox(label="最新 Mod 目录", lines=3, interactive=False)
-                            open_mod_folder_btn = gr.Button("打开生成好的 Mod 目录", elem_id="diva-open-mod-btn")
+                            mod_out_folder_box = gr.Textbox(label=i18n.L("mod_out_folder_box", lang0), lines=3, interactive=False)
+                            open_mod_folder_btn = gr.Button(i18n.L("open_mod_folder_btn", lang0), elem_id="diva-open-mod-btn")
 
         drop_files.change(inspect_uploaded_files, inputs=[drop_files, audio_mode], outputs=detected_box)
         audio_mode.change(inspect_uploaded_files, inputs=[drop_files, audio_mode], outputs=detected_box)
@@ -2061,7 +2048,270 @@ def build_ui() -> gr.Blocks:
             outputs=[mod_status_log, mod_out_folder_box, mod_cover_preview],
         )
         open_mod_folder_btn.click(open_folder, inputs=mod_out_folder_box, outputs=mod_status_log)
-        gr.HTML(DIVA_FOOTER_HTML)
+        footer_html = gr.HTML(i18n.FOOTER_HTML[lang0])
+
+        def _switch_ui_language(
+            lang,
+            cur_audio_mode,
+            cur_rhythm,
+            cur_sens,
+            cur_slide,
+            cur_stem,
+            cur_mapper_gm,
+            cur_align_lang,
+            cur_align_model,
+            cur_pack_mode,
+            cur_vid_res,
+            cur_vid_br,
+        ):
+            def _u(key: str):
+                return gr.update(label=i18n.L(key, lang))
+
+            def _tb(key: str, ph_key: str):
+                return gr.update(label=i18n.L(key, lang), placeholder=i18n.L(ph_key, lang))
+
+            def _btn(key: str):
+                return gr.update(value=i18n.L(key, lang))
+
+            def _dd(key: str, pairs, cur_val):
+                return gr.update(
+                    label=i18n.L(key, lang),
+                    choices=i18n.choices_for(pairs, lang),
+                    value=i18n.translate_choice(cur_val, pairs, lang),
+                )
+
+            return (
+                gr.update(value=i18n.HERO_HTML[lang]),
+                gr.update(value=i18n.FOOTER_HTML[lang]),
+                _u("drop_files"),
+                _dd("audio_mode", i18n.AUDIO_MODE_PAIRS, cur_audio_mode),
+                _u("detected_box"),
+                _u("out_dir_box"),
+                _btn("open_dir_btn"),
+                _btn("run_btn"),
+                _dd("diva_rhythm_label", i18n.DIVA_RHYTHM_PAIRS, cur_rhythm),
+                _dd("diva_sensitivity_label", i18n.DIVA_SENSITIVITY_PAIRS, cur_sens),
+                _dd("diva_slide_label", i18n.DIVA_SLIDE_PAIRS, cur_slide),
+                _u("diva_chord_bias"),
+                _u("diva_slide_bias"),
+                _u("diva_reuse_stage1"),
+                _u("diva_auto_dual_diff"),
+                _u("diva_seed"),
+                gr.Accordion.update(label=i18n.L("acc_stem", lang)),
+                _dd("diva_stem_mode_label", i18n.DIVA_STEM_PAIRS, cur_stem),
+                _u("diva_custom_vocal_file"),
+                _u("diva_custom_inst_file"),
+                gr.Accordion.update(label=i18n.L("acc_tempo", lang)),
+                _tb("manual_bpm_box", "manual_bpm_ph"),
+                _tb("global_offset_box", "global_offset_ph"),
+                _u("flying_time_ms"),
+                _u("export_json"),
+                _u("bpm_min_box"),
+                _u("bpm_max_box"),
+                _u("subdivision_box"),
+                _u("center_only"),
+                gr.Accordion.update(label=i18n.L("acc_mapper", lang)),
+                _dd("mapper_gamemode_label", i18n.MAPPER_MODE_PAIRS, cur_mapper_gm),
+                _u("mapper_difficulty"),
+                _u("mapper_year"),
+                _u("mapper_super_timing"),
+                _u("mapper_auto_align"),
+                _u("mapper_seed"),
+                gr.Accordion.update(label=i18n.L("acc_some", lang)),
+                _u("sep_model"),
+                _u("gate_threshold"),
+                _u("enable_clean"),
+                _u("include_interludes"),
+                _u("melodic_layout"),
+                _u("midi_quantize"),
+                _u("midi_alternate"),
+                _u("min_vocal_note_ms"),
+                _u("interlude_delta"),
+                _u("midi_min_hold"),
+                gr.Accordion.update(label=i18n.L("acc_osu", lang)),
+                _tb("diff_filter", "diff_filter_ph"),
+                _u("convert_all_diffs"),
+                _u("osu_auto_align"),
+                _u("osu_prune_ghosts"),
+                _u("no_chords"),
+                _u("alternate_streams"),
+                _u("quantize_box"),
+                _u("chord_window"),
+                _u("min_gap"),
+                _u("stream_threshold"),
+                _u("min_hold"),
+                _u("status_log"),
+                _u("output_files"),
+                _u("vocals_audio"),
+                _u("vocals_path_box"),
+                _btn("load_latest_btn"),
+                _u("mod_video_file"),
+                _u("mod_audio_file"),
+                _u("mod_ext_dsc_file"),
+                _u("mod_exex_dsc_file"),
+                _u("mod_cover_file"),
+                gr.Accordion.update(label=i18n.L("acc_lyrics", lang)),
+                _u("mod_lyrics_file"),
+                _tb("mod_lyrics_text", "mod_lyrics_ph"),
+                _dd("mod_align_lang", i18n.LYRIC_LANG_PAIRS, cur_align_lang),
+                _dd("mod_align_model", i18n.LYRIC_MODEL_PAIRS, cur_align_model),
+                _btn("mod_align_btn"),
+                _u("mod_auto_align_plain"),
+                _u("mod_lyrics_offset"),
+                gr.Accordion.update(label=i18n.L("acc_paths", lang)),
+                _tb("mod_video_path_txt", "mod_video_path_ph"),
+                _tb("mod_audio_path_txt", "mod_audio_path_ph"),
+                _u("mod_ext_dsc_txt"),
+                _u("mod_exex_dsc_txt"),
+                _tb("mod_song_name", "mod_song_name_ph"),
+                _tb("mod_song_name_en", "mod_song_name_en_ph"),
+                _u("mod_author"),
+                _tb("mod_bpm", "mod_bpm_ph"),
+                _u("mod_ext_lv"),
+                _u("mod_exex_lv"),
+                _dd("mod_pack_mode", i18n.MOD_PACK_PAIRS, cur_pack_mode),
+                _u("mod_pack_folder"),
+                _tb("mod_manual_pv_id", "mod_manual_pv_id_ph"),
+                _u("mod_game_dir"),
+                _btn("scan_id_btn"),
+                _u("mod_export_direct"),
+                _u("mod_gen_cover"),
+                gr.Accordion.update(label=i18n.L("acc_video", lang)),
+                _tb("mod_cover_time", "mod_cover_time_ph"),
+                _dd("mod_video_res", i18n.MOD_RES_PAIRS, cur_vid_res),
+                _dd("mod_video_bitrate", i18n.MOD_BITRATE_PAIRS, cur_vid_br),
+                _u("mod_video_crf"),
+                _btn("mod_build_btn"),
+                _u("mod_status_log"),
+                _u("mod_cover_preview"),
+                _u("mod_out_folder_box"),
+                _btn("open_mod_folder_btn"),
+            )
+
+        ui_lang.change(
+            _switch_ui_language,
+            inputs=[
+                ui_lang,
+                audio_mode,
+                diva_rhythm_label,
+                diva_sensitivity_label,
+                diva_slide_label,
+                diva_stem_mode_label,
+                mapper_gamemode_label,
+                mod_align_lang,
+                mod_align_model,
+                mod_pack_mode,
+                mod_video_res,
+                mod_video_bitrate,
+            ],
+            outputs=[
+                hero_html,
+                footer_html,
+                drop_files,
+                audio_mode,
+                detected_box,
+                out_dir_box,
+                open_dir_btn,
+                run_btn,
+                diva_rhythm_label,
+                diva_sensitivity_label,
+                diva_slide_label,
+                diva_chord_bias,
+                diva_slide_bias,
+                diva_reuse_stage1,
+                diva_auto_dual_diff,
+                diva_seed,
+                acc_stem,
+                diva_stem_mode_label,
+                diva_custom_vocal_file,
+                diva_custom_inst_file,
+                acc_tempo,
+                manual_bpm_box,
+                global_offset_box,
+                flying_time_ms,
+                export_json,
+                bpm_min_box,
+                bpm_max_box,
+                subdivision_box,
+                center_only,
+                acc_mapper,
+                mapper_gamemode_label,
+                mapper_difficulty,
+                mapper_year,
+                mapper_super_timing,
+                mapper_auto_align,
+                mapper_seed,
+                acc_some,
+                sep_model,
+                gate_threshold,
+                enable_clean,
+                include_interludes,
+                melodic_layout,
+                midi_quantize,
+                midi_alternate,
+                min_vocal_note_ms,
+                interlude_delta,
+                midi_min_hold,
+                acc_osu,
+                diff_filter,
+                convert_all_diffs,
+                osu_auto_align,
+                osu_prune_ghosts,
+                no_chords,
+                alternate_streams,
+                quantize_box,
+                chord_window,
+                min_gap,
+                stream_threshold,
+                min_hold,
+                status_log,
+                output_files,
+                vocals_audio,
+                vocals_path_box,
+                load_latest_btn,
+                mod_video_file,
+                mod_audio_file,
+                mod_ext_dsc_file,
+                mod_exex_dsc_file,
+                mod_cover_file,
+                acc_lyrics,
+                mod_lyrics_file,
+                mod_lyrics_text,
+                mod_align_lang,
+                mod_align_model,
+                mod_align_btn,
+                mod_auto_align_plain,
+                mod_lyrics_offset,
+                acc_paths,
+                mod_video_path_txt,
+                mod_audio_path_txt,
+                mod_ext_dsc_txt,
+                mod_exex_dsc_txt,
+                mod_song_name,
+                mod_song_name_en,
+                mod_author,
+                mod_bpm,
+                mod_ext_lv,
+                mod_exex_lv,
+                mod_pack_mode,
+                mod_pack_folder,
+                mod_manual_pv_id,
+                mod_game_dir,
+                scan_id_btn,
+                mod_export_direct,
+                mod_gen_cover,
+                acc_video,
+                mod_cover_time,
+                mod_video_res,
+                mod_video_bitrate,
+                mod_video_crf,
+                mod_build_btn,
+                mod_status_log,
+                mod_cover_preview,
+                mod_out_folder_box,
+                open_mod_folder_btn,
+            ],
+        )
 
     return demo
 
@@ -2115,7 +2365,12 @@ def _auto_configure_network_env() -> None:
 
 def _print_weights_status() -> None:
     """Print concise model weight readiness on startup so missing core/optional zips are visible immediately."""
+    seen: set[str] = set()
     for label, p in DIVA_RHYTHM_PROFILES.items():
+        key = str(p)
+        if key in seen:
+            continue
+        seen.add(key)
         ok = p.is_dir() and ((p / "model.safetensors").is_file() or (p / "pytorch_model.bin").is_file())
         tag = "v2_t0ft (optional)" if "t0ft" in str(p).lower() else "v2_final (core)"
         if ok:
