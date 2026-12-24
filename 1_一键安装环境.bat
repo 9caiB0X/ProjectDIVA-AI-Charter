@@ -51,7 +51,13 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 set "VENV_PY=%~dp0.venv\Scripts\python.exe"
-"%VENV_PY%" -m pip install --upgrade pip
+
+echo.
+echo [NetCheck] Probing PyPI ^& PyTorch connectivity (overseas/VPN stays official; auto-fallback if blocked)...
+set "PIP_MIRROR_ARGS="
+"%VENV_PY%" -c "exec('import os,urllib.request\ndef ok(u):\n try:\n  urllib.request.urlopen(urllib.request.Request(u,method=\x27HEAD\x27,headers={\x27User-Agent\x27:\x27Mozilla/5.0\x27}),timeout=4)\n  return True\n except Exception:\n  return False\nm=\x27\x27\nif os.environ.get(\x27PIP_INDEX_URL\x27):\n print(\x27[NET] Respecting user PIP_INDEX_URL:\x27,os.environ[\x27PIP_INDEX_URL\x27])\nelif ok(\x27https://pypi.org/simple/\x27):\n print(\x27[NET] Direct PyPI OK (using official PyPI).\x27)\nelif ok(\x27https://pypi.tuna.tsinghua.edu.cn/simple/\x27):\n m=\x27-i https://pypi.tuna.tsinghua.edu.cn/simple\x27\n print(\x27[NET] Direct PyPI unreachable -> auto-fallback to Tsinghua PyPI mirror.\x27)\nelse:\n print(\x27[WARN] Cannot reach PyPI or mirror. Check your network/proxy!\x27)\nif not ok(\x27https://download.pytorch.org/whl/cu124/\x27):\n print(\x27[WARN] Direct download.pytorch.org slow/unreachable. Enable proxy/VPN if PyTorch stalls.\x27)\nopen(\x27.venv\\\\pip_mirror.txt\x27,\x27w\x27,encoding=\x27ascii\x27).write(m)')"
+if exist ".venv\pip_mirror.txt" set /p PIP_MIRROR_ARGS=<".venv\pip_mirror.txt"
+"%VENV_PY%" -m pip install --upgrade pip --timeout 60 --retries 3 %PIP_MIRROR_ARGS%
 
 echo.
 echo [Step 2/4] Detecting NVIDIA GPU architecture for PyTorch CUDA ...
@@ -64,10 +70,10 @@ if /i "%TORCH_CUDA_TAG%"=="cu128" goto :install_cu128
 echo [Step 2/4] Checking / Installing PyTorch + TorchVision + TorchAudio (CUDA 12.4)...
 "%VENV_PY%" -c "import torch, torchvision, torchaudio; assert torch.cuda.is_available()" >nul 2>&1
 if errorlevel 1 (
-    "%VENV_PY%" -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
+    "%VENV_PY%" -m pip install --timeout 60 --retries 3 torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
     if errorlevel 1 (
         echo [WARN] CUDA 12.4 wheel index failed, trying CUDA 12.1...
-        "%VENV_PY%" -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+        "%VENV_PY%" -m pip install --timeout 60 --retries 3 torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
     )
 ) else (
     echo [OK] CUDA PyTorch + TorchVision + TorchAudio already ready.
@@ -80,10 +86,10 @@ echo [Step 2/4] RTX 50-series / sm_120+ detected! Checking / Installing PyTorch 
 if errorlevel 1 (
     echo [INFO] Installing CUDA 12.8 PyTorch wheels for RTX 50-series sm_120 support...
     "%VENV_PY%" -m pip uninstall -y torch torchvision torchaudio >nul 2>&1
-    "%VENV_PY%" -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+    "%VENV_PY%" -m pip install --timeout 60 --retries 3 torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
     if errorlevel 1 (
         echo [WARN] Stable cu128 wheel index failed, trying PyTorch nightly cu128...
-        "%VENV_PY%" -m pip install --pre torch torchvision torchaudio --index-url https://download.pytorch.org/whl/nightly/cu128
+        "%VENV_PY%" -m pip install --timeout 60 --retries 3 --pre torch torchvision torchaudio --index-url https://download.pytorch.org/whl/nightly/cu128
     )
 ) else (
     echo [OK] CUDA 12.8 PyTorch with sm_120 support already ready.
@@ -93,7 +99,7 @@ if errorlevel 1 (
 echo.
 echo [Step 3/4] Installing all project dependencies (locking CUDA PyTorch)...
 "%VENV_PY%" -c "import importlib.metadata as m; open('.venv\\torch_lock.txt','w').write('\n'.join(f'{p}=={m.version(p)}' for p in ('torch','torchvision','torchaudio')))"
-"%VENV_PY%" -m pip install -r requirements.txt -c ".venv\torch_lock.txt"
+"%VENV_PY%" -m pip install --timeout 60 --retries 3 -r requirements.txt -c ".venv\torch_lock.txt" %PIP_MIRROR_ARGS%
 if errorlevel 1 (
     echo [ERROR] pip install -r requirements.txt failed. Check your network/proxy and retry.
     pause

@@ -2031,7 +2031,55 @@ def build_ui() -> gr.Blocks:
     return demo
 
 
+def _auto_configure_network_env() -> None:
+    """Fast overseas-friendly network check on startup:
+    - Keeps official HuggingFace/GitHub endpoints untouched when direct access works (overseas or VPN on).
+    - Auto-sets HF_ENDPOINT=https://hf-mirror.com ONLY when huggingface.co is unreachable & hf-mirror.com responds.
+    - Warns clearly if BS-Roformer weight isn't cached locally and GitHub is unreachable (prevents silent hang).
+    """
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _can_reach(url: str, timeout: float = 3.0) -> bool:
+        try:
+            req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=timeout):
+                return True
+        except Exception:
+            return False
+
+    bs_ckpt = Path.home() / ".cache" / "audio-separator-models" / "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+    need_gh = not bs_ckpt.is_file()
+    user_hf = os.environ.get("HF_ENDPOINT", "").strip()
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        fut_hf = None if user_hf else ex.submit(_can_reach, "https://huggingface.co/", 3.0)
+        fut_gh = ex.submit(_can_reach, "https://github.com/", 3.0) if need_gh else None
+        hf_ok = True if user_hf else bool(fut_hf.result())
+        gh_ok = True if not need_gh else bool(fut_gh.result())
+
+    if user_hf:
+        print(f"[NetCheck] Respecting custom HF_ENDPOINT={user_hf}", flush=True)
+    elif hf_ok:
+        print("[NetCheck] Direct HuggingFace OK (using official endpoints).", flush=True)
+    else:
+        if _can_reach("https://hf-mirror.com/", 3.0):
+            os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+            print("[NetCheck] Direct HuggingFace unreachable -> auto-enabled HF_ENDPOINT=https://hf-mirror.com", flush=True)
+        else:
+            print("[NetCheck] WARNING: Neither huggingface.co nor hf-mirror.com reachable (check network/proxy).", flush=True)
+
+    if need_gh and not gh_ok:
+        print(
+            "[NetCheck] WARNING: 首次运行需要从 GitHub 下载 BS-Roformer 人声分离模型，当前无法直连 GitHub！\n"
+            f"           建议开启代理/加速器后再开始制谱，或手动下载 model_bs_roformer_ep_317_sdr_12.9755.ckpt 放到：\n"
+            f"           {bs_ckpt.parent}",
+            flush=True,
+        )
+
+
 if __name__ == "__main__":
+    _auto_configure_network_env()
     port = find_available_port(7861)
     demo = build_ui()
     demo.queue(4).launch(server_name="127.0.0.1", server_port=port, inbrowser=True, share=False)

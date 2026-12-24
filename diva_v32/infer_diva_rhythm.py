@@ -292,7 +292,22 @@ def ensure_vocal_stem_16k(audio_path: Path, cache_ogg: Path) -> Path:
         raise RuntimeError("ffmpeg not found on PATH")
 
     cache_ogg.parent.mkdir(parents=True, exist_ok=True)
-    print(f"[VocalStem] Running BS-Roformer on {audio_path.name} ...")
+    bs_cache_file = Path.home() / ".cache" / "audio-separator-models" / "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+    if not bs_cache_file.is_file():
+        import urllib.request
+        print(f"[VocalStem] First run: BS-Roformer weight not cached yet ({bs_cache_file}), checking GitHub connectivity...", flush=True)
+        try:
+            req = urllib.request.Request("https://github.com/", method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=6):
+                pass
+        except Exception as net_exc:
+            raise RuntimeError(
+                "本地尚未缓存 BS-Roformer 人声分离权重，且当前无法直连 GitHub，继续下载将会卡死。\n"
+                "请开启代理/加速器后重试，或手动下载 model_bs_roformer_ep_317_sdr_12.9755.ckpt 放入：\n"
+                f"  {bs_cache_file.parent}\n"
+                f"（网络连接错误：{net_exc}）"
+            ) from net_exc
+    print(f"[VocalStem] Running BS-Roformer on {audio_path.name} ...", flush=True)
     t0 = time.time()
     with tempfile.TemporaryDirectory(prefix="diva_infer_voc_") as tmp_str:
         in_wav = Path(tmp_str) / "in_stereo.wav"

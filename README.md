@@ -52,6 +52,10 @@
   | **NVIDIA 老卡**（GTX 16 系 / 10 系，显存 ≥ 6 GB） | ⚠️ 基本支持 | 可跑 CUDA，显存紧张时自动降档至 `batch=1` 防爆 |
   | **AMD（A 卡）— Windows / Intel 核显与独显** | ❌ 暂不支持 GPU 加速 | Windows 下 PyTorch 无通用 ROCm 轮子，会回退 CPU 慢跑（约 15–30 分钟/首，不推荐）；Linux A 卡可自行配置 ROCm 版 PyTorch |
 - **显存占用提示（8 GB 显卡必看）**：程序内置**逐窗实时剩余显存监测 + CUDA OOM 自动降批（`5 → 3 → 1`）**，即使中途开网页/刷视频导致显存吃紧也会自动降档防止爆显存报错；但仍建议跑谱期间**尽量不要同时运行大型 3D 游戏或高码率硬件解码视频**，避免触发 Windows 共享内存拖慢速度。
+- **网络与代理说明（海内外自适应，不强行写死国内源）**：
+  - 安装脚本与工作台启动时会自动做 3–4 秒连通性探测：**海外用户或已开代理/梯子时全程走官方源（PyPI / PyTorch / HuggingFace / GitHub）**；
+  - 若国内未开代理导致无法直连 `pypi.org` / `huggingface.co`，安装脚本会自动回退清华 PyPI 镜像，工作台自动启用 `HF_ENDPOINT=https://hf-mirror.com`；
+  - 首次运行人声分离需自动下载一次 `BS-Roformer` 模型（缓存于 `%USERPROFILE%\.cache\audio-separator-models\`），若未缓存且无法直连 GitHub 会提前明确报错提示（避免无限卡死），**缓存成功后以后可完全离线运行**。
 
 ---
 
