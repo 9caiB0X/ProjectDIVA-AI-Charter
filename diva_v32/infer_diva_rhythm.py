@@ -565,39 +565,59 @@ def generate_song_rhythm(
     win_start_s = 0.0
     n_wins_est = max(1, int(np.ceil(max(0.0, total_dur_s - V32_WIN_MS / 1000.0) / hop_s)) + 1)
 
-    # Adapt generation chunk batch size dynamically from ACTUAL free GPU VRAM:
-    # - RTX 3060 Ti (8GB) free >= 4.0GB -> batch=5 runs in 1 pass (~2x faster than 3+2, ~2.9GB peak!)
-    # - free 2.2..4.0GB -> batch=3 (~1.6GB peak)
-    # - free < 2.2GB (e.g. game/browser occupying VRAM) -> batch=1 to avoid 10x WDDM shared-RAM slowdown!
-    max_gen_batch = 3
-    if device.type == "cuda":
+    # Adapt generation chunk batch size dynamically from ACTUAL free GPU VRAM before EVERY window
+    # (so opening a browser video / game mid-song immediately steps down 5 -> 3 -> 1 without spilling
+    # into 10x slower Windows WDDM shared system RAM or throwing CUDA OOM!).
+    oom_batch_cap = 5
+
+    def _pick_gen_batch(*, log_detail: bool = False) -> int:
+        if device.type != "cuda":
+            return 3
         try:
             free_b, total_b = torch.cuda.mem_get_info(device)
             free_gb = free_b / (1024.0 ** 3)
             total_gb = total_b / (1024.0 ** 3)
+            if free_gb < 2.2:
+                torch.cuda.empty_cache()
+                free_b, total_b = torch.cuda.mem_get_info(device)
+                free_gb = free_b / (1024.0 ** 3)
             if free_gb >= 4.0:
-                max_gen_batch = 5
+                b = 5
             elif free_gb >= 2.2:
-                max_gen_batch = 3
+                b = 3
             else:
-                max_gen_batch = 1
+                b = 1
+            b = min(b, oom_batch_cap)
+            if log_detail:
+                if b == 1:
+                    print(
+                        f"[Stage-1] WARNING: Free VRAM is low ({free_gb:.2f}/{total_gb:.1f} GB — browser video/game using GPU?). "
+                        f"Using batch=1 to avoid Windows shared-RAM slowdown / OOM!",
+                        flush=True,
+                    )
                 print(
-                    f"[Stage-1] WARNING: Free VRAM is low ({free_gb:.2f}/{total_gb:.1f} GB — another game/app using GPU?). "
-                    f"Using batch=1 to avoid Windows shared-RAM 10x slowdown!",
+                    f"[Stage-1] Streaming {n_wins_est} windows | ensemble={ensemble} (batch={b}) | "
+                    f"freeVRAM={free_gb:.2f}/{total_gb:.1f} GB",
                     flush=True,
                 )
-            print(
-                f"[Stage-1] Streaming {n_wins_est} windows | ensemble={ensemble} (batch={max_gen_batch}) | "
-                f"freeVRAM={free_gb:.2f}/{total_gb:.1f} GB",
-                flush=True,
-            )
+            return b
         except Exception:
-            max_gen_batch = 3
+            return min(3, oom_batch_cap)
+
+    max_gen_batch = _pick_gen_batch(log_detail=True)
 
     win_idx = 0
     while win_start_s < total_dur_s - 0.5:
         t_win = time.time()
         win_idx += 1
+        if win_idx > 1 and device.type == "cuda":
+            new_batch = _pick_gen_batch(log_detail=False)
+            if new_batch != max_gen_batch:
+                print(
+                    f"[Stage-1] Win {win_idx}: Free VRAM changed -> adjusting batch {max_gen_batch} -> {new_batch}",
+                    flush=True,
+                )
+                max_gen_batch = new_batch
         win_start_ms = win_start_s * 1000.0
         st_samp = int(round(win_start_s * V32_SR))
         fm = np.zeros((1, V32_WIN_SAMPLES), dtype=np.float32)
@@ -647,25 +667,35 @@ def generate_song_rhythm(
             rem = n_ret
             while rem > 0:
                 cur_b = min(max_gen_batch, rem)
-                out_ids = model.base.generate(
-                    encoder_outputs=enc_out,
-                    decoder_input_ids=di_t,
-                    max_new_tokens=win_max_tok,
-                    eos_token_id=codec.eos_id,
-                    pad_token_id=codec.pad_id,
-                    do_sample=do_sample,
-                    temperature=temperature if do_sample else None,
-                    top_p=top_p if do_sample else None,
-                    num_return_sequences=cur_b,
-                    logits_processor=lp,
-                    use_cache=True,
-                )
+                try:
+                    out_ids = model.base.generate(
+                        encoder_outputs=enc_out,
+                        decoder_input_ids=di_t,
+                        max_new_tokens=win_max_tok,
+                        eos_token_id=codec.eos_id,
+                        pad_token_id=codec.pad_id,
+                        do_sample=do_sample,
+                        temperature=temperature if do_sample else None,
+                        top_p=top_p if do_sample else None,
+                        num_return_sequences=cur_b,
+                        logits_processor=lp,
+                        use_cache=True,
+                    )
+                except RuntimeError as oom_exc:
+                    if "out of memory" in str(oom_exc).lower() and cur_b > 1 and device.type == "cuda":
+                        print(f"[Stage-1] CUDA OOM at batch={cur_b}, clearing cache and retrying with batch=1...", flush=True)
+                        oom_batch_cap = 1
+                        max_gen_batch = 1
+                        torch.cuda.empty_cache()
+                        continue
+                    raise
                 max_gen_tok = max(max_gen_tok, int(out_ids.shape[1] - len(prompt)))
                 for b in range(out_ids.shape[0]):
                     gen_ids = out_ids[b].tolist()[len(prompt) :]
                     cand_lists.append(
                         [h for h in codec.decode_tokens(gen_ids, win_start_ms) if cutoff_ms <= h.hit_ms <= total_dur_s * 1000.0]
                     )
+                del out_ids
                 rem -= cur_b
         # Extra shifted opening pass (only for win_start_s == 0.0 when pad_s == 0):
         # Song opening (0-8s) suffers from cold-start empty lookback AND t=0 mel-encoder boundary.
@@ -700,19 +730,28 @@ def generate_song_rhythm(
                 rem2 = n_ret
                 while rem2 > 0:
                     cur_b = min(max_gen_batch, rem2)
-                    out_ids2 = model.base.generate(
-                        encoder_outputs=enc_out2,
-                        decoder_input_ids=di_t,
-                        max_new_tokens=max_new_tokens,
-                        eos_token_id=codec.eos_id,
-                        pad_token_id=codec.pad_id,
-                        do_sample=True,
-                        temperature=temperature,
-                        top_p=top_p,
-                        num_return_sequences=cur_b,
-                        logits_processor=lp2,
-                        use_cache=True,
-                    )
+                    try:
+                        out_ids2 = model.base.generate(
+                            encoder_outputs=enc_out2,
+                            decoder_input_ids=di_t,
+                            max_new_tokens=max_new_tokens,
+                            eos_token_id=codec.eos_id,
+                            pad_token_id=codec.pad_id,
+                            do_sample=True,
+                            temperature=temperature,
+                            top_p=top_p,
+                            num_return_sequences=cur_b,
+                            logits_processor=lp2,
+                            use_cache=True,
+                        )
+                    except RuntimeError as oom_exc:
+                        if "out of memory" in str(oom_exc).lower() and cur_b > 1 and device.type == "cuda":
+                            print(f"[Stage-1] CUDA OOM (opening pass) at batch={cur_b}, retrying with batch=1...", flush=True)
+                            oom_batch_cap = 1
+                            max_gen_batch = 1
+                            torch.cuda.empty_cache()
+                            continue
+                        raise
                     for b in range(out_ids2.shape[0]):
                         gen_ids2 = out_ids2[b].tolist()[len(prompt) :]
                         shifted_cands.append(
@@ -722,6 +761,7 @@ def generate_song_rhythm(
                                 if (shift_ms - 20.0) <= h.hit_ms <= (V32_WIN_MS - 150.0)
                             ]
                         )
+                    del out_ids2
                     rem2 -= cur_b
             # Merge the opening [0, 12.5s) from BOTH perspectives (2*n_ret candidates, relaxed cold-start vote)
             # and keep [12.5s, 16.38s] from the standard full-coverage Window 0 candidates!
