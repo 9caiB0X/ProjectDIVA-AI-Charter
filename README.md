@@ -11,6 +11,10 @@
   <img src="https://img.shields.io/badge/License-Free_%26_Open_Source-22c55e?style=for-the-badge" alt="Free & Open Source">
 </p>
 
+<p>
+  <b>简体中文</b> &nbsp;|&nbsp; <a href="README_EN.md">English</a>
+</p>
+
 > **作者：KuRnTa** ｜ **B 站主页：[https://space.bilibili.com/431800225](https://space.bilibili.com/431800225)**
 >
 > 端到端 **《初音未来：歌姬计划 Mega Mix+》AI 自动制谱与一键合成可玩 Mod 工作台**。
